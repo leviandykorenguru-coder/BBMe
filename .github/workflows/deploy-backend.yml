@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
 permissions:
   contents: read
+concurrency:
+  group: bbme-backend-deploy
+  cancel-in-progress: false
 jobs:
   deploy:
     runs-on: ubuntu-latest
@@ -19,4 +22,17 @@ jobs:
         run: |
           test -n "$CLOUDFLARE_API_TOKEN" || { echo 'Missing Cloudflare API token'; exit 1; }
           test -n "$CLOUDFLARE_ACCOUNT_ID" || { echo 'Missing Cloudflare account ID'; exit 1; }
-          npx --yes wrangler@4 deploy
+          if npx --yes wrangler@4.169.0 deploy > deploy.log 2>&1; then
+            cat deploy.log
+            exit 0
+          fi
+          cat deploy.log
+          grep -q 'You need to register a workers.dev subdomain' deploy.log || exit 1
+          endpoint="https://api.cloudflare.com/client/v4/accounts/$CLOUDFLARE_ACCOUNT_ID/workers/subdomain"
+          current=$(curl -sS -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" "$endpoint")
+          if [ -n "$(jq -r '.result.subdomain // empty' <<< "$current")" ]; then
+            echo 'Subdomain already exists; retrying deployment without changing it.'
+          else
+            curl --fail-with-body -sS -X PUT "$endpoint" -H "Authorization: Bearer $CLOUDFLARE_API_TOKEN" -H 'Content-Type: application/json' --data '{"subdomain":"bbme-levi"}' | jq -e '.success == true'
+          fi
+          npx --yes wrangler@4.169.0 deploy
