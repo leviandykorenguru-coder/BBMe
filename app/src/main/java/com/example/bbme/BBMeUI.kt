@@ -14,6 +14,11 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.Image
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
@@ -49,19 +54,19 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 
 // =====================================================================
-//  BBMe - UI bergaya messenger gelap era BBM (nama & logo sendiri)
+//  BBMe - UI messenger terang dengan identitas BBMe sendiri
 //  Semua data bersifat lokal/simulasi, belum ada server.
 // =====================================================================
 
 // ---------- Warna ----------
-private val Bg = Color(0xFF101B24)
-private val TopBar = Color(0xFF172936)
-private val Line = Color(0xFF314653)
-private val BubbleIn = Color(0xFF263D4A)
-private val BubbleOut = Color(0xFF168A91)
-private val Accent = Color(0xFF168A91)
-private val TextMain = Color(0xFFEEEEEE)
-private val TextSub = Color(0xFF9A9A9A)
+private val Bg = Color(0xFFFFFFFF)
+private val TopBar = Color(0xFFFFFFFF)
+private val Line = Color(0xFFE1E7EE)
+private val BubbleIn = Color(0xFFFFFFFF)
+private val BubbleOut = Color(0xFFD9ECFF)
+private val Accent = Color(0xFF1675C1)
+private val TextMain = Color(0xFF202C39)
+private val TextSub = Color(0xFF66778A)
 
 private const val MY_NAME = "Saya"
 private const val MY_PIN = "3E8A5C10"
@@ -190,7 +195,7 @@ fun sendMsg(chat: Chat, text: String, kind: Kind, scope: CoroutineScope) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = darkColorScheme()) { BBMeApp() } }
+        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Bg, surface = TopBar, onSurface = TextMain, onBackground = TextMain)) { BBMeApp() } }
     }
 }
 
@@ -221,18 +226,18 @@ fun BBMeApp() {
             containerColor = Bg,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                NavigationBar(containerColor = TopBar) {
-                    listOf("💬" to "Chat", "👥" to "Kontak", "📰" to "Timeline", "🧭" to "Jelajah", "👤" to "Profil")
+                NavigationBar(containerColor = TopBar, tonalElevation = 0.dp) {
+                    listOf("chat" to "Chat", "contacts" to "Kontak", "feed" to "Feed", "explore" to "Jelajah", "profile" to "Profil")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
                                 selected = tab == i,
                                 onClick = { tab = i },
-                                icon = { Text(icon, fontSize = 18.sp) },
+                                icon = { NavGlyph(icon, if (tab == i) Accent else TextSub) },
                                 label = { Text(label, fontSize = 11.sp) },
                                 colors = NavigationBarItemDefaults.colors(
                                     selectedTextColor = Accent,
                                     unselectedTextColor = TextSub,
-                                    indicatorColor = Color(0xFF253846)
+                                    indicatorColor = Color(0xFFE1F0FF)
                                 )
                             )
                         }
@@ -261,7 +266,7 @@ fun Header(title: String, action: @Composable () -> Unit = {}) {
         Modifier.fillMaxWidth().background(TopBar).statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(title, color = Accent, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         action()
     }
 }
@@ -270,13 +275,13 @@ fun Header(title: String, action: @Composable () -> Unit = {}) {
 fun Avatar(name: String, size: Int = 46, presence: Presence? = null, photo: ImageBitmap? = null) {
     Box(Modifier.size(size.dp)) {
         Box(
-            Modifier.fillMaxSize().clip(RoundedCornerShape(8.dp)).background(Color(0xFF444444)),
+            Modifier.fillMaxSize().clip(CircleShape).background(Color(0xFFDBEAF8)),
             contentAlignment = Alignment.Center
         ) {
             if (photo != null) {
                 Image(photo, contentDescription = null, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize())
             } else {
-                Text(name.first().uppercase(), color = TextMain, fontSize = (size / 2.2).sp, fontWeight = FontWeight.Bold)
+                Text(name.firstOrNull()?.uppercase() ?: "?", color = Accent, fontSize = (size / 2.2).sp, fontWeight = FontWeight.Bold)
             }
         }
         if (presence != null) {
@@ -294,14 +299,26 @@ fun Avatar(name: String, size: Int = 46, presence: Presence? = null, photo: Imag
 fun ChatListScreen(chats: List<Chat>, onOpen: (Chat) -> Unit, onBroadcast: () -> Unit, onGroup: (String) -> Unit) {
     var groupDialog by remember { mutableStateOf(false) }
     var groupName by remember { mutableStateOf("") }
+    var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Bg)) {
         Header("BBMe") {
             TextButton(onClick = { groupDialog = true }) { Text("+ Grup", color = Accent) }
-            TextButton(onClick = onBroadcast) { Text("📢 Broadcast", color = Accent, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = onBroadcast) { Text("Broadcast", color = Accent, fontWeight = FontWeight.Bold) }
         }
-        Text("MODE DEMO • pesan belum dikirim antar perangkat", color = TextSub, fontSize = 11.sp, modifier = Modifier.padding(14.dp, 6.dp))
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF0F4F8)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
+            NavGlyph("search", TextSub)
+            Spacer(Modifier.width(10.dp))
+            Box(Modifier.weight(1f)) {
+                if (query.isEmpty()) Text("Cari percakapan", color = TextSub, fontSize = 14.sp)
+                BasicTextField(value = query, onValueChange = { query = it }, textStyle = TextStyle(color = TextMain, fontSize = 14.sp), singleLine = true, modifier = Modifier.fillMaxWidth())
+            }
+        }
+        Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
+            Text("Percakapan", fontSize = 17.sp, fontWeight = FontWeight.Bold, color = TextMain, modifier = Modifier.weight(1f))
+            Text("Mode demo", fontSize = 11.sp, color = TextSub)
+        }
         LazyColumn {
-            items(chats) { c ->
+            items(chats.filter { it.name.contains(query, ignoreCase = true) || it.lastText.contains(query, ignoreCase = true) }) { c ->
                 Row(
                     Modifier.fillMaxWidth().clickable { onOpen(c) }.padding(14.dp),
                     verticalAlignment = Alignment.CenterVertically
@@ -379,18 +396,18 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
     if (calling) {
         CallScreen(chat.name) { calling = false }
     } else {
-        Column(Modifier.fillMaxSize().background(Bg).imePadding().offset(x = shake.value.dp)) {
+        Column(Modifier.fillMaxSize().background(Color(0xFFF1F5F9)).imePadding().offset(x = shake.value.dp)) {
             // Bar atas
             Row(
                 Modifier.fillMaxWidth().background(TopBar).statusBarsPadding().padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("<", color = TextMain, fontSize = 22.sp) }
+                TextButton(onClick = onBack) { Text("‹", color = Accent, fontSize = 28.sp) }
                 Avatar(chat.name, 36)
                 Spacer(Modifier.width(10.dp))
                 Text(chat.name, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
                 TextButton(onClick = { ping() }) { Text("PING!", color = Accent, fontWeight = FontWeight.Bold) }
-                TextButton(onClick = { calling = true }) { Text("📞", fontSize = 20.sp) }
+                TextButton(onClick = { calling = true }) { NavGlyph("phone", Accent) }
             }
 
             // Pesan
@@ -422,7 +439,7 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
                     TextButton(onClick = { panel = if (panel == 1) 0 else 1 }) { Text("+", color = Accent, fontSize = 24.sp) }
                     TextButton(onClick = { panel = if (panel == 2) 0 else 2 }) { Text("😀", fontSize = 20.sp) }
                     Box(
-                        Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFF253846))
+                        Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF0F4F8))
                             .padding(horizontal = 14.dp, vertical = 10.dp)
                     ) {
                         if (input.isEmpty()) Text("Ketik pesan", color = TextSub)
@@ -441,7 +458,7 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
                             }
                         },
                         contentAlignment = Alignment.Center
-                    ) { Text(">", color = Color.White, fontSize = 20.sp, fontWeight = FontWeight.Bold) }
+                    ) { NavGlyph("send", Color.White) }
                 }
             }
         }
@@ -532,9 +549,9 @@ fun Bubble(m: Msg, isGroup: Boolean) {
                     Kind.MONEY -> "💰 ${m.text}"
                     else -> m.text
                 }
-                if (big) Text(m.text, fontSize = 56.sp) else Text(label, color = Color.White, fontSize = 15.sp)
+                if (big) Text(m.text, fontSize = 56.sp) else Text(label, color = TextMain, fontSize = 15.sp)
                 Row(Modifier.align(Alignment.End), verticalAlignment = Alignment.CenterVertically) {
-                    Text(m.time, color = if (big) TextSub else Color(0xCCFFFFFF), fontSize = 10.sp)
+                    Text(m.time, color = TextSub, fontSize = 10.sp)
                     if (m.mine) {
                         Spacer(Modifier.width(6.dp))
                         val tag = when (m.status) {
@@ -542,7 +559,7 @@ fun Bubble(m: Msg, isGroup: Boolean) {
                             Status.DELIVERED -> "D (demo)"
                             Status.READ -> "R (demo)"
                         }
-                        Text(tag, color = if (big) TextMain else Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        Text(tag, color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -572,7 +589,7 @@ fun CallScreen(name: String, onEnd: () -> Unit) {
         Spacer(Modifier.height(32.dp))
         Row(horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             Box(
-                Modifier.size(64.dp).clip(CircleShape).background(if (muted) Accent else Color(0xFF333333))
+                Modifier.size(64.dp).clip(CircleShape).background(if (muted) Accent else Color(0xFFE1EAF3))
                     .clickable { muted = !muted },
                 contentAlignment = Alignment.Center
             ) { Text(if (muted) "🔇" else "🎤", fontSize = 24.sp) }
@@ -647,10 +664,10 @@ fun AddPinDialog(onDismiss: () -> Unit, onAdd: (Contact) -> Unit) {
 fun TimelineScreen(posts: MutableList<Post>, stories: MutableList<LocalStory>) {
     var draft by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Bg)) {
-        Header("Timeline & Story")
+        Header("Feed")
         StoryStrip(stories)
         Row(Modifier.fillMaxWidth().padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFF253846)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF0F4F8)).padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (draft.isEmpty()) Text("Apa yang kamu pikirkan?", color = TextSub)
                 BasicTextField(
                     value = draft, onValueChange = { draft = it },
@@ -755,7 +772,7 @@ fun GameScreen(best: Int, onScore: (Int) -> Unit, onBack: () -> Unit) {
         Text("Waktu: $time   Tap: $taps", color = TextMain, fontSize = 18.sp)
         Spacer(Modifier.height(20.dp))
         Box(
-            Modifier.size(180.dp).clip(CircleShape).background(if (running) Accent else Color(0xFF333333))
+            Modifier.size(180.dp).clip(CircleShape).background(if (running) Accent else Color(0xFFE1EAF3))
                 .clickable { if (running) taps++ },
             contentAlignment = Alignment.Center
         ) { Text(if (running) "TAP!" else "Siap?", color = Color.White, fontSize = 28.sp, fontWeight = FontWeight.Bold) }
@@ -797,7 +814,7 @@ fun BroadcastScreen(contacts: List<Contact>, scope: CoroutineScope, chatFor: (St
         }
         result?.let { Text(it, color = Accent, modifier = Modifier.padding(12.dp)) }
         Row(Modifier.fillMaxWidth().background(TopBar).navigationBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
-            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFF253846)).padding(horizontal = 14.dp, vertical = 10.dp)) {
+            Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF0F4F8)).padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (text.isEmpty()) Text("Pesan broadcast", color = TextSub)
                 BasicTextField(
                     value = text, onValueChange = { text = it },
@@ -851,7 +868,7 @@ fun ProfileScreen(profile: DemoProfile) {
             Spacer(Modifier.height(4.dp))
             Text("PIN demo: $MY_PIN", color = Accent, fontSize = 16.sp, fontWeight = FontWeight.SemiBold)
             Spacer(Modifier.height(16.dp))
-            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF253846)).padding(12.dp)) {
+            Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFFF0F4F8)).padding(12.dp)) {
                 BasicTextField(
                     value = profile.note, onValueChange = { profile.note = it },
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
@@ -871,13 +888,13 @@ fun ProfileScreen(profile: DemoProfile) {
                 Presence.values().forEach { p ->
                     Row(
                         Modifier.clip(RoundedCornerShape(20.dp))
-                            .background(if (p == profile.presence) Accent else Color(0xFF253846))
+                            .background(if (p == profile.presence) Accent else Color(0xFFF0F4F8))
                             .clickable { profile.presence = p }.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(p.color))
                         Spacer(Modifier.width(5.dp))
-                        Text(p.label, color = Color.White, fontSize = 12.sp)
+                        Text(p.label, color = if (p == profile.presence) Color.White else TextMain, fontSize = 12.sp)
                     }
                 }
             }
@@ -912,7 +929,7 @@ fun StoryStrip(stories: MutableList<LocalStory>) {
             OutlinedButton(onClick = { selected = story }) { Text(if (story.isVideo) "▶ Video" else "▣ Foto") }
         }
     }
-    if (error.isNotEmpty()) Text(error, color = Color(0xFFFFB4A9), modifier = Modifier.padding(horizontal = 12.dp))
+    if (error.isNotEmpty()) Text(error, color = Color(0xFFB42318), modifier = Modifier.padding(horizontal = 12.dp))
     selected?.let { story ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text("Story lokal") }, text = {
             if (story.isVideo) AndroidView(factory = { context -> VideoView(context).apply { setVideoURI(story.uri); setOnPreparedListener { start() } } }, modifier = Modifier.fillMaxWidth().height(240.dp))
@@ -922,5 +939,25 @@ fun StoryStrip(stories: MutableList<LocalStory>) {
                 else Text("Foto tidak dapat dibuka.")
             }
         }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Tutup") } }, dismissButton = { TextButton(onClick = { stories.remove(story); selected = null }) { Text("Hapus") } })
+    }
+}
+
+@Composable
+private fun NavGlyph(kind: String, tint: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val u = size.width / 24f
+        fun line(x1: Float, y1: Float, x2: Float, y2: Float) = drawLine(tint, Offset(x1*u,y1*u), Offset(x2*u,y2*u), strokeWidth=1.8f*u)
+        fun circle(x: Float,y: Float,r: Float) = drawCircle(tint,r*u,Offset(x*u,y*u),style=Stroke(1.8f*u))
+        fun rect(x: Float,y:Float,w:Float,h:Float) = drawRoundRect(tint,Offset(x*u,y*u),Size(w*u,h*u),CornerRadius(2.5f*u),style=Stroke(1.8f*u))
+        when(kind) {
+            "chat" -> { rect(3f,4f,18f,13f); line(6f,17f,5f,21f); line(5f,21f,11f,17f); line(7f,9f,17f,9f); line(7f,12f,14f,12f) }
+            "contacts" -> { circle(9f,7f,3f); circle(17f,8f,2.5f); rect(2f,13f,14f,8f); line(17f,13f,22f,14f); line(22f,14f,22f,21f) }
+            "feed" -> { rect(3f,3f,18f,18f); rect(6f,6f,5f,5f); line(14f,7f,18f,7f); line(14f,10f,18f,10f); line(6f,15f,18f,15f); line(6f,18f,16f,18f) }
+            "explore" -> { rect(3f,3f,7f,7f); rect(14f,3f,7f,7f); rect(3f,14f,7f,7f); rect(14f,14f,7f,7f) }
+            "profile" -> { circle(12f,7f,4f); rect(4f,14f,16f,8f) }
+            "search" -> { circle(10f,10f,6f); line(14.5f,14.5f,21f,21f) }
+            "phone" -> { line(5f,4f,9f,8f); line(9f,8f,7f,11f); line(7f,11f,13f,17f); line(13f,17f,16f,15f); line(16f,15f,20f,19f); line(20f,19f,17f,22f); line(17f,22f,8f,18f); line(8f,18f,2f,8f); line(2f,8f,5f,4f) }
+            "send" -> { line(3f,4f,21f,12f); line(21f,12f,3f,20f); line(3f,20f,7f,12f); line(7f,12f,3f,4f); line(7f,12f,21f,12f) }
+        }
     }
 }
