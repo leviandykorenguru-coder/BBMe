@@ -206,6 +206,7 @@ fun BBMeApp() {
     var tab by remember { mutableIntStateOf(0) }
     var overlay by remember { mutableStateOf<Overlay?>(null) }
     var best by remember { mutableIntStateOf(0) }
+    val profile = remember { DemoProfile() }
 
     fun chatFor(name: String): Chat =
         chats.firstOrNull { it.name == name } ?: Chat(name).also { chats.add(0, it) }
@@ -246,7 +247,7 @@ fun BBMeApp() {
                     }, { contacts.add(it) })
                     2 -> TimelineScreen(posts, stories)
                     3 -> ExploreScreen(channels, best) { overlay = Overlay.Game }
-                    else -> ProfileScreen()
+                    else -> ProfileScreen(profile)
                 }
             }
         }
@@ -374,6 +375,7 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
         }
     }
 
+    BackHandler(enabled = calling) { calling = false }
     if (calling) {
         CallScreen(chat.name) { calling = false }
     } else {
@@ -537,8 +539,8 @@ fun Bubble(m: Msg, isGroup: Boolean) {
                         Spacer(Modifier.width(6.dp))
                         val tag = when (m.status) {
                             Status.SENDING -> "🕒"
-                            Status.DELIVERED -> "D"
-                            Status.READ -> "R"
+                            Status.DELIVERED -> "D (demo)"
+                            Status.READ -> "R (demo)"
                         }
                         Text(tag, color = if (big) TextMain else Color.White, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
@@ -807,7 +809,7 @@ fun BroadcastScreen(contacts: List<Contact>, scope: CoroutineScope, chatFor: (St
                 if (text.isNotBlank() && selected.isNotEmpty()) {
                     val n = selected.size
                     selected.forEach { sendMsg(chatFor(it), text.trim(), Kind.TEXT, scope) }
-                    result = "Terkirim ke $n kontak"
+                    result = "Simulasi broadcast ke $n kontak (lokal)"
                     text = ""
                     selected.clear()
                 }
@@ -816,14 +818,17 @@ fun BroadcastScreen(contacts: List<Contact>, scope: CoroutineScope, chatFor: (St
     }
 }
 
+class DemoProfile {
+    var presence by mutableStateOf(Presence.ONLINE)
+    var note by mutableStateOf("Halo, pakai BBMe")
+    var showMusic by mutableStateOf(true)
+    var photo by mutableStateOf<ImageBitmap?>(null)
+}
+
 // ---------- Tab 5: Profil (DP, PIN, status, Now Playing) ----------
 @Composable
-fun ProfileScreen() {
+fun ProfileScreen(profile: DemoProfile) {
     val ctx = LocalContext.current
-    var presence by remember { mutableStateOf(Presence.ONLINE) }
-    var note by remember { mutableStateOf("Halo, pakai BBMe") }
-    var showMusic by remember { mutableStateOf(true) }
-    var photo by remember { mutableStateOf<ImageBitmap?>(null) }
 
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         if (uri != null) {
@@ -833,14 +838,14 @@ fun ProfileScreen() {
             } catch (e: Exception) {
                 null
             }
-            if (bmp != null) photo = bmp
+            if (bmp != null) profile.photo = bmp
         }
     }
 
     Column(Modifier.fillMaxSize().background(Bg).verticalScroll(rememberScrollState())) {
         Header("Profil")
         Column(Modifier.fillMaxWidth().padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.clickable { picker.launch("image/*") }) { Avatar(MY_NAME, 96, presence, photo) }
+            Box(Modifier.clickable { picker.launch("image/*") }) { Avatar(MY_NAME, 96, profile.presence, profile.photo) }
             TextButton(onClick = { picker.launch("image/*") }) { Text("Ganti foto profil", color = Accent) }
             Text(MY_NAME, color = TextMain, fontSize = 20.sp, fontWeight = FontWeight.Bold)
             Spacer(Modifier.height(4.dp))
@@ -848,7 +853,7 @@ fun ProfileScreen() {
             Spacer(Modifier.height(16.dp))
             Box(Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(Color(0xFF253846)).padding(12.dp)) {
                 BasicTextField(
-                    value = note, onValueChange = { note = it },
+                    value = profile.note, onValueChange = { profile.note = it },
                     textStyle = TextStyle(color = TextMain, fontSize = 15.sp),
                     cursorBrush = SolidColor(Accent), modifier = Modifier.fillMaxWidth()
                 )
@@ -856,18 +861,18 @@ fun ProfileScreen() {
             Spacer(Modifier.height(12.dp))
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Column(Modifier.weight(1f)) {
-                    Text("Tampilkan lagu yang diputar", color = TextMain, fontSize = 14.sp)
-                    if (showMusic) Text("♪ Malam Tenang - Band Contoh", color = Accent, fontSize = 12.sp)
+                    Text("Tampilkan lagu contoh (demo)", color = TextMain, fontSize = 14.sp)
+                    if (profile.showMusic) Text("♪ Malam Tenang - Band Contoh", color = Accent, fontSize = 12.sp)
                 }
-                Switch(checked = showMusic, onCheckedChange = { showMusic = it })
+                Switch(checked = profile.showMusic, onCheckedChange = { profile.showMusic = it })
             }
             Spacer(Modifier.height(16.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Presence.values().forEach { p ->
                     Row(
                         Modifier.clip(RoundedCornerShape(20.dp))
-                            .background(if (p == presence) Accent else Color(0xFF253846))
-                            .clickable { presence = p }.padding(horizontal = 10.dp, vertical = 6.dp),
+                            .background(if (p == profile.presence) Accent else Color(0xFF253846))
+                            .clickable { profile.presence = p }.padding(horizontal = 10.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Box(Modifier.size(8.dp).clip(CircleShape).background(p.color))
