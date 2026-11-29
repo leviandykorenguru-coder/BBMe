@@ -7,11 +7,11 @@ android {
     namespace = "com.example.bbme"
     compileSdk = 35
     defaultConfig {
-        applicationId = "com.example.bbme.id"
+        applicationId = "com.example.bbme.messenger"
         minSdk = 23
         targetSdk = 35
-        versionCode = 3
-        versionName = "1.2-beta"
+        versionCode = 4
+        versionName = "1.3"
     }
     buildFeatures { compose = true }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
