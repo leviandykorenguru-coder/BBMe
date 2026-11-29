@@ -166,6 +166,55 @@ private fun qrBitmap(text: String, size: Int = 512): ImageBitmap? {
     } catch (_: Exception) { null }
 }
 
+// Experimental verified static ECDH: no forward secrecy. Private keys never leave AndroidKeyStore.
+private object ChatCrypto {
+    private fun store()=java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+    private fun alias(pin:String)="bbme_e2_v1_"+pin
+    private fun b64(b:ByteArray)=Base64.encodeToString(b,Base64.NO_WRAP)
+    private fun un64(s:String)=Base64.decode(s,Base64.DEFAULT)
+    @Synchronized fun publicKey(pin:String):String {
+        require(Build.VERSION.SDK_INT>=31) { "E2EE membutuhkan Android 12 atau lebih baru" }
+        val ks=store(); val a=alias(pin)
+        if(!ks.containsAlias(a)) {
+            val gen=java.security.KeyPairGenerator.getInstance("EC","AndroidKeyStore")
+            gen.initialize(android.security.keystore.KeyGenParameterSpec.Builder(a,android.security.keystore.KeyProperties.PURPOSE_AGREE_KEY).setAlgorithmParameterSpec(java.security.spec.ECGenParameterSpec("secp256r1")).build()); gen.generateKeyPair()
+        }
+        return b64(store().getCertificate(a).publicKey.encoded)
+    }
+    private fun prefs(c:Context)=c.getSharedPreferences("bbme_verified_keys",Context.MODE_PRIVATE)
+    private fun slot(me:String,peer:String)="key_"+me+"_"+peer
+    fun trusted(c:Context,me:String,peer:String)=prefs(c).getString(slot(me,peer),null)
+    fun verify(c:Context,me:String,peer:String,pub:String) { prefs(c).edit().putString(slot(me,peer),pub).apply() }
+    private fun hex(b:ByteArray)=b.joinToString(""){ "%02X".format(it.toInt() and 255) }
+    private fun pairInfo(me:String,peer:String,pub:String):ByteArray {
+        val own=publicKey(me); return listOf(me+":"+own,peer+":"+pub).sorted().joinToString("|").toByteArray(Charsets.UTF_8)
+    }
+    fun fingerprint(me:String,peer:String,pub:String):String = hex(java.security.MessageDigest.getInstance("SHA-256").digest(pairInfo(me,peer,pub)))
+    private fun hmac(key:ByteArray,data:ByteArray):ByteArray = javax.crypto.Mac.getInstance("HmacSHA256").run { init(javax.crypto.spec.SecretKeySpec(key,"HmacSHA256")); doFinal(data) }
+    private fun secret(c:Context,me:String,peer:String):javax.crypto.spec.SecretKeySpec {
+        val pub=trusted(c,me,peer) ?: error("Verifikasi kode keamanan kontak terlebih dahulu")
+        publicKey(me)
+        val remote=java.security.KeyFactory.getInstance("EC").generatePublic(java.security.spec.X509EncodedKeySpec(un64(pub)))
+        val agreement=javax.crypto.KeyAgreement.getInstance("ECDH","AndroidKeyStore")
+        agreement.init(store().getKey(alias(me),null)); agreement.doPhase(remote,true)
+        val shared=agreement.generateSecret(); val salt=java.security.MessageDigest.getInstance("SHA-256").digest(pairInfo(me,peer,pub))
+        val prk=hmac(salt,shared); shared.fill(0)
+        val key=hmac(prk,"BBMe AES-GCM v1".toByteArray(Charsets.UTF_8)+byteArrayOf(1)); prk.fill(0)
+        return javax.crypto.spec.SecretKeySpec(key,"AES").also { key.fill(0) }
+    }
+    private fun aad(sender:String,recipient:String,kind:String)=("BBMe-v1|"+sender+"|"+recipient+"|"+kind).toByteArray(Charsets.UTF_8)
+    fun encrypt(c:Context,me:String,peer:String,kind:String,plain:ByteArray):String {
+        val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(javax.crypto.Cipher.ENCRYPT_MODE,secret(c,me,peer)); cipher.updateAAD(aad(me,peer,kind)); return b64(cipher.iv+cipher.doFinal(plain))
+    }
+    fun decrypt(c:Context,me:String,sender:String,recipient:String,kind:String,encoded:String):ByteArray {
+        require(me==sender||me==recipient); val peer=if(me==sender) recipient else sender; val bytes=un64(encoded); require(bytes.size>=28)
+        val cipher=javax.crypto.Cipher.getInstance("AES/GCM/NoPadding"); cipher.init(javax.crypto.Cipher.DECRYPT_MODE,secret(c,me,peer),javax.crypto.spec.GCMParameterSpec(128,bytes.copyOfRange(0,12))); cipher.updateAAD(aad(sender,recipient,kind)); return cipher.doFinal(bytes,12,bytes.size-12)
+    }
+    suspend fun publish(me:Account) { val pub=withContext(Dispatchers.IO){publicKey(me.pin)}; request("/encryption-key",me.token,JSONObject().put("pub",pub)) }
+    suspend fun checked(c:Context,me:Account,peer:String) {
+        publish(me); val pub=request("/encryption-key?pin="+peer,me.token).getString("pub"); require(trusted(c,me.pin,peer)==pub) { "Kunci kontak belum diverifikasi atau telah berubah" }
+    }
+}
 private object BbmeNotify {
     @Volatile var visible = false
     fun ensure(c: Context) {
@@ -206,7 +255,7 @@ class BbmeNotificationService : Service() {
                         val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
                         if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L)) {
                             val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
-                            getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,if(ping) "ping" else "messages",if(ping) "PING! dari "+name else name,body))
+                            getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,if(ping) "ping" else "messages",if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body))
                         }
                         cursor=maxOf(cursor,id)
                     }
@@ -292,6 +341,8 @@ private fun OnlineRoot() {
     }
     val scope = rememberCoroutineScope()
     val me = account
+    var trustVersion by remember { mutableStateOf(0) }
+    LaunchedEffect(me?.token) { if(me!=null) try { ChatCrypto.publish(me) } catch(e:CancellationException){throw e} catch(_:Exception){} }
     val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
     val avatarTimes = remember { mutableMapOf<String, Long>() }
     var photoBusy by remember { mutableStateOf(false) }
@@ -349,7 +400,12 @@ private fun OnlineRoot() {
     }
     suspend fun sendOnline(target: String, body: String) {
         val token = me?.token ?: return
-        val j = request("/messages", token, JSONObject().put("to", target).put("body", body))
+        val owner=me ?: return
+        val wire=if(body=="PING!" || body.matches(Regex("MIGRASI BBMe [A-F0-9]{32}"))) body else {
+            ChatCrypto.checked(context,owner,target)
+            "E2V1:"+withContext(Dispatchers.IO){ChatCrypto.encrypt(context,owner.pin,target,"text",body.toByteArray(Charsets.UTF_8))}
+        }
+        val j = request("/messages", token, JSONObject().put("to", target).put("body", wire))
         val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime"))
         if (messages.none { it.id == m.id }) messages.add(m)
     }
@@ -501,7 +557,7 @@ private fun OnlineRoot() {
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text((if (p.pin in pinned) "📌 " else "") + p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (tab == 1) p.pin else last?.body ?: "Mulai percakapan", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(if (tab == 1) p.pin else last?.body?.let { if(it.startsWith("E2V1:")) "🔒 Pesan terenkripsi" else it } ?: "Mulai percakapan", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     TextButton(onClick = { options = p }) { Text("⋮", fontSize = 23.sp) }
                                 }
@@ -551,7 +607,7 @@ private fun OnlineRoot() {
                         Text("Panggilan membutuhkan aplikasi terbuka pada kedua perangkat.", color = Color.Gray)
                         HorizontalDivider()
                         Text("PRIVASI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("Pesan menggunakan HTTPS; belum E2EE.", color = Color.Gray)
+                        Text("E2EE beta untuk chat dan lampiran setelah verifikasi kontak. Story, PING, panggilan dan pesan lama belum termasuk. Kunci hanya di perangkat; jangan hapus data aplikasi.", color = Color.Gray)
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun", color = Color.Red) }
                     }
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -569,7 +625,7 @@ private fun OnlineRoot() {
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
-                        Text("BBMe Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
+                        Text("BBMe Beta • Chat E2EE setelah verifikasi kontak.", color = Color.Gray)
                         Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup belum tersedia.", color = Color.Gray)
                     }
                 }
@@ -628,6 +684,14 @@ private fun OnlineRoot() {
                 }, confirmButton = { TextButton(onClick = { options = null }) { Text("Tutup") } }) }
             } else {
                 val p = active!!
+                var verification by remember(p.pin) { mutableStateOf(false) }
+                var remoteKey by remember(p.pin) { mutableStateOf("") }
+                var safetyCode by remember(p.pin) { mutableStateOf("") }
+                var compareCode by remember(p.pin) { mutableStateOf("") }
+                var verificationError by remember(p.pin) { mutableStateOf("") }
+                val trusted = remember(p.pin,trustVersion) { ChatCrypto.trusted(context,me.pin,p.pin)!=null }
+                TextButton(onClick={ verification=true; remoteKey=""; safetyCode=""; compareCode=""; verificationError=""; scope.launch { try { ChatCrypto.publish(me); val key=request("/encryption-key?pin="+p.pin,me.token).getString("pub"); safetyCode=withContext(Dispatchers.IO){ChatCrypto.fingerprint(me.pin,p.pin,key)}; remoteKey=key } catch(e:CancellationException){throw e} catch(e:Exception){verificationError=e.message ?: "Verifikasi gagal"} } }) { Text(if(trusted) "🔒 Kunci kontak tersimpan • cek kode" else "🔐 Verifikasi keamanan kontak") }
+                if(verification) AlertDialog(onDismissRequest={verification=false},title={Text("Verifikasi E2EE beta")},text={Column(Modifier.verticalScroll(rememberScrollState())) { Text("Bandingkan kode 64 karakter dengan teman melalui tatap muka atau jalur lain yang tepercaya. Jangan gunakan chat BBMe ini untuk membandingkan."); Text(safetyCode.chunked(8).joinToString(" "),fontWeight=FontWeight.Bold); OutlinedTextField(compareCode,{compareCode=it.uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(64)},label={Text("Kode dari HP teman")}); if(verificationError.isNotBlank()) Text(verificationError,color=Color.Red) }},confirmButton={TextButton(enabled=remoteKey.isNotBlank() && compareCode==safetyCode,onClick={ChatCrypto.verify(context,me.pin,p.pin,remoteKey);trustVersion++;verification=false}){Text("Kode cocok • verifikasi")}},dismissButton={TextButton(onClick={verification=false}){Text("Batal")}})
                 if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88, avatarPhotos[p.pin]); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = { TextButton(onClick = { peerCard = false }) { Text("Tutup") } })
                 var selectedMessage by remember(p.pin) { mutableStateOf<OnlineMessage?>(null) }
                 var mediaBusy by remember(p.pin) { mutableStateOf(false) }
@@ -635,17 +699,18 @@ private fun OnlineRoot() {
                     if(uri!=null) scope.launch {
                         mediaBusy=true; error=""
                         try {
+                            ChatCrypto.checked(context,me,p.pin)
                             val payload=withContext(Dispatchers.IO) {
                                 val mime=context.contentResolver.getType(uri).orEmpty()
                                 require(mime in listOf("image/jpeg","image/png","image/webp","video/mp4")) { "Pilih JPG, PNG, WebP atau MP4" }
                                 val data=context.contentResolver.openInputStream(uri)?.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192); while(true) { val n=input.read(buffer); if(n<0) break; require(out.size()+n<=8388608) { "Media maksimal 8 MB" }; out.write(buffer,0,n) }; out.toByteArray() } ?: error("File gagal dibaca")
-                                JSONObject().put("to",p.pin).put("mime",mime).put("media",Base64.encodeToString(data,Base64.NO_WRAP))
+                                JSONObject().put("to",p.pin).put("mime","e2:"+mime).put("media",ChatCrypto.encrypt(context,me.pin,p.pin,"media:"+mime,data))
                             }
                             val j=request("/message-media",me.token,payload); val m=OnlineMessage(j.getLong("id"),j.getString("sender"),j.getString("recipient"),j.getString("body"),j.getString("mime")); if(messages.none { it.id==m.id }) messages.add(m)
                         } catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message ?: "Lampiran gagal terkirim" } finally { mediaBusy=false }
                     }
                 }
-                selectedMessage?.let { item -> ChatMediaDialog(item,me.token) { selectedMessage=null } }
+                selectedMessage?.let { item -> ChatMediaDialog(item,me.token,me.pin) { selectedMessage=null } }
                 val thread = messages.filter { (it.sender == me.pin && it.recipient == p.pin) || (it.sender == p.pin && it.recipient == me.pin) }.sortedBy { it.id }
                 val listState = rememberLazyListState()
                 LaunchedEffect(thread.size, p.pin) { if (thread.isNotEmpty()) listState.scrollToItem(thread.lastIndex) }
@@ -665,7 +730,10 @@ private fun OnlineRoot() {
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
                             Column(Modifier.widthIn(max = 300.dp).background(if (mine) Color(0xFFCBE9F8) else Color.White, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (mine) 14.dp else 3.dp, bottomEnd = if (mine) 3.dp else 14.dp)).padding(12.dp)) {
                                 Text(if (mine) me.name else p.name, fontSize = 11.sp, color = ClassicBlue, fontWeight = FontWeight.Bold)
-                                if(m.mime.isNotBlank()) TextButton(onClick={selectedMessage=m}) { Text(if(m.mime.startsWith("image/")) "📷 Lihat foto" else "▶ Putar video") } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else Text(m.body)
+                                if(m.mime.isNotBlank()) { TextButton(onClick={selectedMessage=m}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") }; Text(if(m.mime.startsWith("e2:")) "🔒 Lampiran terenkripsi" else "Lampiran lama • tanpa E2EE",fontSize=10.sp,color=Color.Gray) } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
+                                    val plain by produceState("🔒 Membuka pesan…",m.body,trustVersion,me.pin) { value=withContext(Dispatchers.IO){runCatching { String(ChatCrypto.decrypt(context,me.pin,m.sender,m.recipient,"text",m.body.removePrefix("E2V1:")),Charsets.UTF_8) }.getOrDefault("🔒 Pesan terkunci / kunci tidak cocok")} }
+                                    Text(plain); Text("E2EE beta",fontSize=10.sp,color=Color.Gray)
+                                } else { Text(m.body); Text("Tanpa E2EE",fontSize=10.sp,color=Color.Gray) }
                                 if (mine) {
                                     val state = receipts[m.id] ?: 0
                                     Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
@@ -690,7 +758,7 @@ private fun OnlineRoot() {
                     Button(enabled = !busy && draft.isNotBlank(), onClick = {
                         val body = draft.trim(); busy = true; error = ""
                         scope.launch {
-                            try { val j = request("/messages", me.token, JSONObject().put("to", p.pin).put("body", body)); val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime")); if (messages.none { it.id == m.id }) messages.add(m); if (active?.pin == p.pin && draft.trim() == body) draft = "" }
+                            try { sendOnline(p.pin,body); if (active?.pin == p.pin && draft.trim() == body) draft = "" }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Pesan belum terkirim" } finally { busy = false }
                         }
                     }) { Text("Kirim") }
@@ -873,7 +941,7 @@ while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stop
 """.trimIndent()
 
 @Composable
-private fun ChatMediaDialog(message: OnlineMessage, token: String, close: () -> Unit) {
+private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: String, close: () -> Unit) {
     val context=LocalContext.current
     var image by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
     var video by remember(message.id) { mutableStateOf<File?>(null) }
@@ -881,12 +949,13 @@ private fun ChatMediaDialog(message: OnlineMessage, token: String, close: () -> 
     LaunchedEffect(message.id) {
         try {
             val row=request("/message-media?id="+message.id,token)
-            if(message.mime.startsWith("image/")) image=withContext(Dispatchers.IO) {
-                val bytes=Base64.decode(row.getString("media"),Base64.DEFAULT); val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts); var sample=1; while(maxOf(opts.outWidth,opts.outHeight)/sample>1800) sample*=2; opts.inJustDecodeBounds=false; opts.inSampleSize=sample; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.asImageBitmap() ?: error("Foto rusak")
-            } else video=withContext(Dispatchers.IO) { File.createTempFile("chat-",".mp4",context.cacheDir).apply { writeBytes(Base64.decode(row.getString("media"),Base64.DEFAULT)) } }
+            val content=withContext(Dispatchers.IO){ if(message.mime.startsWith("e2:")) ChatCrypto.decrypt(context,ownPin,message.sender,message.recipient,"media:"+message.mime.removePrefix("e2:"),row.getString("media")) else Base64.decode(row.getString("media"),Base64.DEFAULT) }
+            if(message.mime.contains("image/")) image=withContext(Dispatchers.IO) {
+                val bytes=content; val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts); var sample=1; while(maxOf(opts.outWidth,opts.outHeight)/sample>1800) sample*=2; opts.inJustDecodeBounds=false; opts.inSampleSize=sample; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.asImageBitmap() ?: error("Foto rusak")
+            } else video=withContext(Dispatchers.IO) { File.createTempFile("chat-",".mp4",context.cacheDir).apply { writeBytes(content) } }
         } catch(e:CancellationException){throw e} catch(e:Exception){failure=e.message ?: "Gagal membuka media"}
     }
     val file=video
     DisposableEffect(file) { onDispose { file?.delete() } }
-    AlertDialog(onDismissRequest=close,title={Text(if(message.mime.startsWith("image/")) "Foto" else "Video")},text={Column(Modifier.fillMaxWidth()) { if(failure.isNotBlank()) Text(failure) else if(image!=null) Image(image!!,contentDescription="Foto chat",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit) else if(file!=null) AndroidView(factory={c->VideoView(c).apply { setVideoPath(file.absolutePath); val controller=android.widget.MediaController(c); controller.setAnchorView(this); setMediaController(controller); setOnPreparedListener { start() } } },modifier=Modifier.fillMaxWidth().height(300.dp)) else CircularProgressIndicator() }},confirmButton={TextButton(onClick=close){Text("Tutup")}})
+    AlertDialog(onDismissRequest=close,title={Text(if(message.mime.contains("image/")) "Foto" else "Video")},text={Column(Modifier.fillMaxWidth()) { if(failure.isNotBlank()) Text(failure) else if(image!=null) Image(image!!,contentDescription="Foto chat",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit) else if(file!=null) AndroidView(factory={c->VideoView(c).apply { setVideoPath(file.absolutePath); val controller=android.widget.MediaController(c); controller.setAnchorView(this); setMediaController(controller); setOnPreparedListener { start() } } },modifier=Modifier.fillMaxWidth().height(300.dp)) else CircularProgressIndicator() }},confirmButton={TextButton(onClick=close){Text("Tutup")}})
 }
