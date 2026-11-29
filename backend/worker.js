@@ -38,6 +38,15 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if(url.pathname==='/account'&&req.method==='DELETE'){
+        const pin=me.pin;
+        this.sql.exec('DELETE FROM receipts WHERE message_id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
+        this.sql.exec('DELETE FROM messages WHERE sender=? OR recipient=?',pin,pin);
+        this.sql.exec('DELETE FROM stories WHERE author=?',pin);
+        this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?",pin,pin);
+        this.sql.exec('DELETE FROM users WHERE pin=?',pin);
+        return reply({ok:true});
+      }
       if(url.pathname==='/contact'&&req.method==='GET'){
         const c=this.sql.exec('SELECT pin,name FROM users WHERE pin=?',String(url.searchParams.get('pin')||'').toUpperCase()).toArray()[0];
         return c?reply(c):reply({error:'PIN not found'},404);

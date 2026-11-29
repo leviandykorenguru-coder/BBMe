@@ -55,7 +55,7 @@ private data class StoryItem(val id: Long, val name: String, val body: String, v
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
 private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String)
 
-private suspend fun request(path: String, token: String = "", payload: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
+private suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
     val c = URL(API + path).openConnection() as HttpsURLConnection
     try {
         c.connectTimeout = 12000
@@ -63,7 +63,9 @@ private suspend fun request(path: String, token: String = "", payload: JSONObjec
         c.instanceFollowRedirects = false
         c.setRequestProperty("Accept", "application/json")
         if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
-        if (payload != null) {
+        if (method == "DELETE") {
+            c.requestMethod = "DELETE"
+        } else if (payload != null) {
             c.requestMethod = "POST"
             c.doOutput = true
             c.setRequestProperty("Content-Type", "application/json; charset=utf-8")
@@ -102,6 +104,7 @@ private fun OnlineRoot() {
     var tab by remember { mutableIntStateOf(0) }
     var search by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
+    var showDelete by remember { mutableStateOf(false) }
     var options by remember { mutableStateOf<Peer?>(null) }
     var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet()).orEmpty().toSet()) }
     var hidden by remember { mutableStateOf(prefs.getStringSet("hidden", emptySet()).orEmpty().toSet()) }
@@ -291,10 +294,12 @@ private fun OnlineRoot() {
                         Button(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("BBMe PIN", me.pin)) }) { Text("Salin PIN") }
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
+                        TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
                         Text("BBMe Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
                         Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup dan foto profil online belum tersedia.", color = Color.Gray)
                     }
                 }
+                if (showDelete) AlertDialog(onDismissRequest = { showDelete = false }, title = { Text("Hapus akun?") }, text = { Text("Akun " + me.name + " (" + me.pin + ") dan semua pesannya akan dihapus dari server dan tidak bisa kembali.") }, confirmButton = { TextButton(onClick = { showDelete = false; busy = true; error = ""; scope.launch { try { request("/account", me.token, method = "DELETE"); prefs.edit().clear().apply(); account = null; peers.clear(); messages.clear(); pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; tab = 0 } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal menghapus akun" } finally { busy = false } } }) { Text("Hapus", color = Color.Red) } }, dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Batal") } })
                 if (showAdd) AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("Tambah teman") }, text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Masukkan PIN BBMe teman (12 karakter).")
