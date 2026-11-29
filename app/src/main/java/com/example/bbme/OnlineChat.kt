@@ -133,7 +133,7 @@ private fun OnlineRoot() {
     var oldPin by remember { mutableStateOf("") }
     var migrateCode by remember { mutableStateOf("") }
     fun clearSecrets() { password = ""; confirmPassword = ""; recovery = "" }
-    fun validCredentials(): Boolean = username.trim().lowercase().matches(Regex("[a-z0-9._]{3,20}")) && password.length in 10..128
+    fun validCredentials(): Boolean = username.trim().lowercase().matches(Regex("[a-z0-9._]{3,20}")) && password.length in 6..128
     var pinEntry by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var emojiOpen by remember { mutableStateOf(false) }
@@ -273,7 +273,7 @@ private fun OnlineRoot() {
     if (me != null && linkDialog) AlertDialog(onDismissRequest = { if (!busy) { linkDialog = false; clearSecrets() } }, title = { Text("Amankan PIN lama") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Buat akun masuk untuk PIN " + me.pin + ". Semua pesan tetap memakai PIN ini.")
         OutlinedTextField(username, { username = it.take(20) }, label = { Text("Username") }, singleLine = true)
-        OutlinedTextField(password, { password = it.take(128) }, label = { Text("Sandi minimal 10 karakter") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+        OutlinedTextField(password, { password = it.take(128) }, label = { Text("Sandi minimal 6 karakter") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
         OutlinedTextField(confirmPassword, { confirmPassword = it.take(128) }, label = { Text("Ulangi sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     } }, confirmButton = { TextButton(enabled = !busy && validCredentials() && password == confirmPassword, onClick = { busy = true; error = ""; scope.launch { try { val j = request("/credentials", me.token, JSONObject().put("username", username.trim().lowercase()).put("password", password)); linkedUsername = j.getString("username"); prefs.edit().putString("username", linkedUsername).apply(); recoveryShown = j.getString("recovery"); linkDialog = false; clearSecrets(); syncContacts(me.token) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengaitkan akun" } finally { busy = false } } }) { Text("Simpan akun") } }, dismissButton = { TextButton(enabled = !busy, onClick = { linkDialog = false; clearSecrets() }) { Text("Batal") } })
@@ -299,7 +299,7 @@ private fun OnlineRoot() {
                     OutlinedTextField(username, { username = it.take(20) }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     if (authMode == "recover") OutlinedTextField(recovery, { recovery = it.take(48) }, label = { Text("Kode pemulihan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
                     OutlinedTextField(password, { password = it.take(128) }, label = { Text(if (authMode == "recover") "Sandi baru" else "Sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
-                    if (authMode != "login") OutlinedTextField(confirmPassword, { confirmPassword = it.take(128) }, label = { Text("Ulangi sandi (minimal 10 karakter)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (authMode != "login") OutlinedTextField(confirmPassword, { confirmPassword = it.take(128) }, label = { Text("Ulangi sandi (minimal 6 karakter)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
                     Button(enabled = !busy && validCredentials() && (authMode == "login" || password == confirmPassword) && (authMode != "recover" || recovery.isNotBlank()), onClick = {
                         busy = true; error = ""; val mode = authMode
                         scope.launch { try {
