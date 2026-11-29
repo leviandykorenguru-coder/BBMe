@@ -327,7 +327,7 @@ private fun OnlineRoot() {
                 }
                 fun scanPin() {
                     val act = context as? Activity ?: run { error = "Tidak bisa membuka kamera"; return }
-                    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.QR_CODE).build()
+                    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.FORMAT_QR_CODE).build()
                     GmsBarcodeScanning.getClient(act, options).startScan()
                         .addOnSuccessListener { barcode ->
                             val raw = (barcode.rawValue ?: "").uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(12)
