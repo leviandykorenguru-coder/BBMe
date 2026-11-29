@@ -539,7 +539,7 @@ private object BbmeNotify {
         val pending=PendingIntent.getActivity(c,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(c,channel) else Notification.Builder(c)
         val isCall=channel==BbmeAlerts.channel("call")
-        builder.setSmallIcon(if(isCall) android.R.drawable.ic_menu_call else android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection" && !isCall).setOngoing(channel=="connection" || isCall)
+        builder.setSmallIcon(R.drawable.bbme_logo).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection" && !isCall).setOngoing(channel=="connection" || isCall)
         if(channel=="connection") {
             val online = title == "online"
             val color = if(online) android.graphics.Color.rgb(38, 204, 91) else android.graphics.Color.rgb(240, 68, 68)
@@ -713,7 +713,7 @@ private fun OnlineRoot() {
     var showDelete by remember { mutableStateOf(false) }
     var menuOpen by remember { mutableStateOf(false) }
     var peerCard by remember { mutableStateOf(false) }
-    var options by remember { mutableStateOf<Peer?>(null) }
+    var options by remember { mutableStateOf<Peer?>(null) }; var deleteTarget by remember { mutableStateOf<Peer?>(null) }
     var pinned by remember { mutableStateOf(prefs.getStringSet("pinned", emptySet()).orEmpty().toSet()) }
     var hidden by remember { mutableStateOf(prefs.getStringSet("hidden", emptySet()).orEmpty().toSet()) }
     var statusText by remember { mutableStateOf(prefs.getString("status", "").orEmpty()) }
@@ -738,7 +738,7 @@ private fun OnlineRoot() {
         permissionLauncher.launch(if (spec.mode == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA) else arrayOf(Manifest.permission.RECORD_AUDIO))
     }
     val scope = rememberCoroutineScope()
-    val me = account
+    val me = account; val clearPrefs = remember { context.getSharedPreferences("bbme_cleared_chats", Context.MODE_PRIVATE) }; val cleared = remember(me?.pin) { mutableStateMapOf<String,Long>().apply { val prefix = (me?.pin ?: "") + "_"; clearPrefs.all.forEach { (k,v) -> if(k.startsWith(prefix) && v is Long) put(k.removePrefix(prefix),v) } } }; fun visibleFor(p: String, m: OnlineMessage): Boolean = (m.sender == p || m.recipient == p) && m.id > (cleared[p] ?: 0L)
     var trustVersion by remember { mutableStateOf(0) }
     LaunchedEffect(me?.token) { if(me!=null) try { ChatCrypto.publish(me) } catch(e:CancellationException){throw e} catch(_:Exception){} }
     val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -946,7 +946,7 @@ private fun OnlineRoot() {
                             TextButton(onClick = { showAdd = true; pinEntry = "" }) { Text("+ Tambah PIN") }
                         }
                         OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true, placeholder = { Text(if (tab == 0) "Cari percakapan" else "Cari nama atau PIN") }, shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color.White, focusedContainerColor = Color.White))
-                        val candidates = peers.filter { (tab == 1 || it.pin !in hidden) && (it.name.contains(search, true) || it.pin.contains(search, true)) }.sortedWith(compareByDescending<Peer> { it.pin in pinned }.thenByDescending { p -> messages.filter { it.sender == p.pin || it.recipient == p.pin }.maxOfOrNull { it.id } ?: 0L }.thenBy { it.name })
+                        val candidates = peers.filter { (tab == 1 || (it.pin !in hidden && (it.pin !in cleared || messages.any { m -> visibleFor(it.pin,m) }))) && (it.name.contains(search, true) || it.pin.contains(search, true)) }.sortedWith(compareByDescending<Peer> { it.pin in pinned }.thenByDescending { p -> messages.filter { visibleFor(p.pin,it) }.maxOfOrNull { it.id } ?: 0L }.thenBy { it.name })
                         if (candidates.isEmpty()) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -957,7 +957,7 @@ private fun OnlineRoot() {
                             }
                         } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                             items(candidates, key = { it.pin }) { p ->
-                                val last = messages.filter { it.sender == p.pin || it.recipient == p.pin }.maxByOrNull { it.id }
+                                val last = messages.filter { visibleFor(p.pin,it) }.maxByOrNull { it.id }
                                 Row(Modifier.fillMaxWidth().background(Color.White).clickable { showChat(p) }.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                                     ClassicAvatar(p.name, 50, avatarPhotos[p.pin])
                                     Spacer(Modifier.width(12.dp))
@@ -1085,11 +1085,11 @@ private fun OnlineRoot() {
                 }, confirmButton = {
                     TextButton(enabled = !busy && pinEntry.length == 12 && pinEntry != me.pin, onClick = { addFriendByPin(pinEntry) }) { Text(if (busy) "Mencari..." else "Tambah") }
                 }, dismissButton = { TextButton(onClick = { showAdd = false; error = "" }) { Text("Batal") } })
-                options?.let { p -> AlertDialog(onDismissRequest = { options = null }, title = { Text(p.name) }, text = {
+                deleteTarget?.let { p -> AlertDialog(onDismissRequest = { deleteTarget = null }, title = { Text("Hapus chat?") }, text = { Text("Riwayat yang sudah dimuat bersama " + p.name + " akan disembunyikan dari perangkat ini. Kontak, pesan di server, dan HP teman tetap ada. Pesan baru akan muncul kembali.") }, confirmButton = { TextButton(onClick = { val cutoff = maxOf(cleared[p.pin] ?: 0L, messages.maxOfOrNull { it.id } ?: 0L); cleared[p.pin] = cutoff; clearPrefs.edit().putLong(me.pin + "_" + p.pin,cutoff).apply(); pinned = pinned - p.pin; hidden = hidden - p.pin; prefs.edit().putStringSet("pinned",pinned).putStringSet("hidden",hidden).apply(); deleteTarget = null }) { Text("Hapus chat",color=Color.Red) } }, dismissButton = { TextButton(onClick = { deleteTarget = null }) { Text("Batal") } }) }; options?.let { p -> AlertDialog(onDismissRequest = { options = null }, title = { Text(p.name) }, text = {
                     Column {
                         TextButton(onClick = { setPinned(p.pin); options = null }) { Text(if (p.pin in pinned) "Lepas pin chat" else "Pin chat") }
                         TextButton(onClick = { hidden = hidden + p.pin; prefs.edit().putStringSet("hidden", hidden).apply(); options = null }) { Text("Sembunyikan chat dari daftar") }
-                        Text("Riwayat pesan tidak dihapus dari server.", color = Color.Gray)
+                        TextButton(onClick = { deleteTarget = p; options = null }) { Text("Hapus chat", color = Color.Red) }; Text("Riwayat pesan tidak dihapus dari server.", color = Color.Gray)
                     }
                 }, confirmButton = { TextButton(onClick = { options = null }) { Text("Tutup") } }) }
             } else {
@@ -1121,7 +1121,7 @@ private fun OnlineRoot() {
                     }
                 }
                 selectedMessage?.let { item -> ChatMediaDialog(item,me.token,me.pin) { selectedMessage=null } }
-                val thread = messages.filter { (it.sender == me.pin && it.recipient == p.pin) || (it.sender == p.pin && it.recipient == me.pin) }.sortedBy { it.id }
+                val thread = messages.filter { visibleFor(p.pin,it) }.sortedBy { it.id }
                 val listState = rememberLazyListState()
                 LaunchedEffect(thread.size, p.pin) { if (thread.isNotEmpty()) listState.scrollToItem(thread.lastIndex) }
                 LaunchedEffect(p.pin, me.token) {
