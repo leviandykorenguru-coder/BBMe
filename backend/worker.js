@@ -196,7 +196,7 @@ export class Messenger {
       }
       if(url.pathname==='/messages'&&req.method==='GET'){
         const after=Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0));
-        return reply({messages:this.sql.exec('SELECT m.id,m.sender,m.recipient,m.body,m.sent,COALESCE(mm.mime,'') AS mime FROM messages m LEFT JOIN message_media mm ON mm.id=m.id WHERE m.id>? AND (m.sender=? OR m.recipient=?) ORDER BY m.id LIMIT 100',after,me.pin,me.pin).toArray()});
+        return reply({messages:this.sql.exec('SELECT m.id,m.sender,m.recipient,m.body,m.sent,COALESCE(mm.mime,char()) AS mime FROM messages m LEFT JOIN message_media mm ON mm.id=m.id WHERE m.id>? AND (m.sender=? OR m.recipient=?) ORDER BY m.id LIMIT 100',after,me.pin,me.pin).toArray()});
       }
       // Only the actual recipient may acknowledge receipt or reading.
       if(url.pathname==='/receipts'&&req.method==='POST'){
