@@ -3,8 +3,6 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-  pull_request:
-    branches: [main]
 permissions:
   contents: read
 jobs:
@@ -24,10 +22,28 @@ jobs:
       - uses: gradle/actions/setup-gradle@v4
         with:
           gradle-version: '8.9'
-      - run: gradle :app:assembleDebug --stacktrace
+      - run: gradle :app:assembleRelease --stacktrace
+      - name: Sign APK with permanent signing key
+        env:
+          BBME_SIGNING_BUNDLE: ${{ secrets.BBME_SIGNING_BUNDLE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          test -n "$BBME_SIGNING_BUNDLE"
+          BBME_SIGNING_PASSWORD="$(printf '%s' "$BBME_SIGNING_BUNDLE" | head -n 1)"
+          export BBME_SIGNING_PASSWORD
+          echo "::add-mask::$BBME_SIGNING_PASSWORD"
+          printf '%s' "$BBME_SIGNING_BUNDLE" | tail -n +2 | base64 -d > "$RUNNER_TEMP/bbme-signing.p12"
+          trap 'rm -f "$RUNNER_TEMP/bbme-signing.p12"' EXIT
+          tools="$ANDROID_HOME/build-tools/35.0.0"
+          "$tools/zipalign" -f -p 4 app/build/outputs/apk/release/app-release-unsigned.apk "$RUNNER_TEMP/bbme-aligned.apk"
+          "$tools/apksigner" sign --ks "$RUNNER_TEMP/bbme-signing.p12" --ks-key-alias bbme --ks-pass env:BBME_SIGNING_PASSWORD --key-pass env:BBME_SIGNING_PASSWORD --out "$RUNNER_TEMP/BBMe.apk" "$RUNNER_TEMP/bbme-aligned.apk"
+          "$tools/apksigner" verify --verbose --print-certs "$RUNNER_TEMP/BBMe.apk" | tee "$RUNNER_TEMP/bbme-cert.txt"
+          grep -F 'b151149c9bb2defc18649ba3a832d772d48289409574c658efbbdf2da1d45f8f' "$RUNNER_TEMP/bbme-cert.txt"
+          "$tools/aapt" dump badging "$RUNNER_TEMP/BBMe.apk" | head -n 1
       - uses: actions/upload-artifact@v4
         with:
-          name: BBMe-v1.0-debug
-          path: app/build/outputs/apk/debug/*.apk
+          name: BBMe-Stable
+          path: ${{ runner.temp }}/BBMe.apk
           if-no-files-found: error
-          
