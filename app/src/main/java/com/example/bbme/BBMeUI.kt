@@ -60,13 +60,14 @@ import kotlinx.coroutines.launch
 
 // ---------- Warna ----------
 private val Bg = Color(0xFFFFFFFF)
-private val TopBar = Color(0xFFFFFFFF)
+private val TopBar = Color(0xFF0099CC)
 private val Line = Color(0xFFE1E7EE)
 private val BubbleIn = Color(0xFFFFFFFF)
 private val BubbleOut = Color(0xFFD9ECFF)
-private val Accent = Color(0xFF1675C1)
+private val Accent = Color(0xFF0099CC)
 private val TextMain = Color(0xFF202C39)
 private val TextSub = Color(0xFF66778A)
+private val HeaderText = Color(0xFFFFFFFF)
 
 private const val MY_NAME = "Saya"
 private const val MY_PIN = "3E8A5C10"
@@ -195,7 +196,7 @@ fun sendMsg(chat: Chat, text: String, kind: Kind, scope: CoroutineScope) {
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Bg, surface = TopBar, onSurface = TextMain, onBackground = TextMain)) { BBMeApp() } }
+        setContent { MaterialTheme(colorScheme = lightColorScheme(primary = Accent, background = Bg, surface = Color(0xFFFFFFFF), onSurface = TextMain, onBackground = TextMain)) { BBMeApp() } }
     }
 }
 
@@ -226,7 +227,7 @@ fun BBMeApp() {
             containerColor = Bg,
             contentWindowInsets = WindowInsets(0, 0, 0, 0),
             bottomBar = {
-                NavigationBar(containerColor = TopBar, tonalElevation = 0.dp) {
+                NavigationBar(containerColor = Color(0xFFFFFFFF), tonalElevation = 0.dp) {
                     listOf("chat" to "Chat", "contacts" to "Kontak", "feed" to "Feed", "explore" to "Jelajah", "profile" to "Profil")
                         .forEachIndexed { i, (icon, label) ->
                             NavigationBarItem(
@@ -266,7 +267,7 @@ fun Header(title: String, action: @Composable () -> Unit = {}) {
         Modifier.fillMaxWidth().background(TopBar).statusBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically
     ) {
-        Text(title, color = Accent, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+        Text(title, color = HeaderText, fontSize = 23.sp, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
         action()
     }
 }
@@ -302,8 +303,8 @@ fun ChatListScreen(chats: List<Chat>, onOpen: (Chat) -> Unit, onBroadcast: () ->
     var query by remember { mutableStateOf("") }
     Column(Modifier.fillMaxSize().background(Bg)) {
         Header("BBMe") {
-            TextButton(onClick = { groupDialog = true }) { Text("+ Grup", color = Accent) }
-            TextButton(onClick = onBroadcast) { Text("Broadcast", color = Accent, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = { groupDialog = true }) { Text("+ Grup", color = Color.White) }
+            TextButton(onClick = onBroadcast) { Text("Broadcast", color = Color.White, fontWeight = FontWeight.Bold) }
         }
         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp).clip(RoundedCornerShape(12.dp)).background(Color(0xFFF0F4F8)).padding(12.dp), verticalAlignment = Alignment.CenterVertically) {
             NavGlyph("search", TextSub)
@@ -402,12 +403,12 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
                 Modifier.fillMaxWidth().background(TopBar).statusBarsPadding().padding(horizontal = 6.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                TextButton(onClick = onBack) { Text("‹", color = Accent, fontSize = 28.sp) }
+                TextButton(onClick = onBack) { Text("‹", color = Color.White, fontSize = 28.sp) }
                 Avatar(chat.name, 36)
                 Spacer(Modifier.width(10.dp))
-                Text(chat.name, color = TextMain, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
-                TextButton(onClick = { ping() }) { Text("PING!", color = Accent, fontWeight = FontWeight.Bold) }
-                TextButton(onClick = { calling = true }) { NavGlyph("phone", Accent) }
+                Text(chat.name, color = HeaderText, fontWeight = FontWeight.SemiBold, fontSize = 17.sp, modifier = Modifier.weight(1f))
+                TextButton(onClick = { ping() }) { Text("PING!", color = Color.White, fontWeight = FontWeight.Bold) }
+                TextButton(onClick = { calling = true }) { NavGlyph("phone", Color.White) }
             }
 
             // Pesan
@@ -420,7 +421,7 @@ fun ChatScreen(chat: Chat, scope: CoroutineScope, onBack: () -> Unit) {
             }
 
             // Panel bawah
-            Column(Modifier.background(TopBar).navigationBarsPadding()) {
+            Column(Modifier.background(Color(0xFFFFFFFF)).navigationBarsPadding()) {
                 when (panel) {
                     1 -> Row(Modifier.fillMaxWidth().padding(8.dp), horizontalArrangement = Arrangement.SpaceEvenly) {
                         AttachItem("📍", "Lokasi") {
@@ -556,10 +557,11 @@ fun Bubble(m: Msg, isGroup: Boolean) {
                         Spacer(Modifier.width(6.dp))
                         val tag = when (m.status) {
                             Status.SENDING -> "🕒"
-                            Status.DELIVERED -> "D (demo)"
-                            Status.READ -> "R (demo)"
+                            Status.DELIVERED -> "D"
+                            Status.READ -> "R"
                         }
-                        Text(tag, color = Accent, fontSize = 10.sp, fontWeight = FontWeight.Bold)
+                        val tagColor = if (m.status == Status.READ) Accent else Color(0xFF9E9E9E)
+                        Text(tag, color = tagColor, fontSize = 10.sp, fontWeight = FontWeight.Bold)
                     }
                 }
             }
@@ -607,7 +609,7 @@ fun ContactsScreen(contacts: List<Contact>, onOpen: (Contact) -> Unit, onAdd: (C
     var showAdd by remember { mutableStateOf(false) }
     Column(Modifier.fillMaxSize().background(Bg)) {
         Header("Kontak") {
-            TextButton(onClick = { showAdd = true }) { Text("+ PIN", color = Accent, fontWeight = FontWeight.Bold) }
+            TextButton(onClick = { showAdd = true }) { Text("+ PIN", color = Color.White, fontWeight = FontWeight.Bold) }
         }
         LazyColumn {
             items(contacts) { c ->
@@ -767,7 +769,7 @@ fun GameScreen(best: Int, onScore: (Int) -> Unit, onBack: () -> Unit) {
     val board = listOf("Rani" to 42, "Budi" to 35, "Kamu" to maxOf(best, taps)).sortedByDescending { it.second }
 
     Column(Modifier.fillMaxSize().background(Bg).navigationBarsPadding(), horizontalAlignment = Alignment.CenterHorizontally) {
-        Header("Tap Cepat") { TextButton(onClick = onBack) { Text("Tutup", color = Accent) } }
+        Header("Tap Cepat") { TextButton(onClick = onBack) { Text("Tutup", color = Color.White) } }
         Spacer(Modifier.height(20.dp))
         Text("Waktu: $time   Tap: $taps", color = TextMain, fontSize = 18.sp)
         Spacer(Modifier.height(20.dp))
@@ -797,7 +799,7 @@ fun BroadcastScreen(contacts: List<Contact>, scope: CoroutineScope, chatFor: (St
     fun toggle(n: String) { if (n in selected) selected.remove(n) else selected.add(n) }
 
     Column(Modifier.fillMaxSize().background(Bg).imePadding()) {
-        Header("Broadcast") { TextButton(onClick = onBack) { Text("Tutup", color = Accent) } }
+        Header("Broadcast") { TextButton(onClick = onBack) { Text("Tutup", color = Color.White) } }
         LazyColumn(Modifier.weight(1f)) {
             items(contacts) { c ->
                 Row(
@@ -813,7 +815,7 @@ fun BroadcastScreen(contacts: List<Contact>, scope: CoroutineScope, chatFor: (St
             }
         }
         result?.let { Text(it, color = Accent, modifier = Modifier.padding(12.dp)) }
-        Row(Modifier.fillMaxWidth().background(TopBar).navigationBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Row(Modifier.fillMaxWidth().background(Color(0xFFFFFFFF)).navigationBarsPadding().padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.weight(1f).clip(RoundedCornerShape(20.dp)).background(Color(0xFFF0F4F8)).padding(horizontal = 14.dp, vertical = 10.dp)) {
                 if (text.isEmpty()) Text("Pesan broadcast", color = TextSub)
                 BasicTextField(
