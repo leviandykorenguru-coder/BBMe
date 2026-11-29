@@ -44,6 +44,12 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import kotlinx.coroutines.*
+import androidx.compose.ui.graphics.ImageBitmap
+import com.google.mlkit.vision.barcode.common.Barcode
+import com.google.mlkit.vision.codescanner.GmsBarcodeScannerOptions
+import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
+import com.google.zxing.BarcodeFormat
+import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
@@ -76,6 +82,15 @@ private suspend fun request(path: String, token: String = "", payload: JSONObjec
         if (status !in 200..299) throw IllegalStateException(runCatching { JSONObject(result).getString("error") }.getOrDefault("HTTP " + status))
         JSONObject(result)
     } finally { c.disconnect() }
+}
+
+private fun qrBitmap(text: String, size: Int = 512): ImageBitmap? {
+    return try {
+        val matrix = QRCodeWriter().encode(text, BarcodeFormat.QR_CODE, size, size)
+        val bmp = android.graphics.Bitmap.createBitmap(size, size, android.graphics.Bitmap.Config.RGB_565)
+        for (x in 0 until size) for (y in 0 until size) bmp.setPixel(x, y, if (matrix.get(x, y)) android.graphics.Color.BLACK else android.graphics.Color.WHITE)
+        bmp.asImageBitmap()
+    } catch (_: Exception) { null }
 }
 
 class OnlineActivity : ComponentActivity() {
@@ -291,6 +306,9 @@ private fun OnlineRoot() {
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("PIN BBMe", color = Color.Gray)
                         Text(me.pin, style = MaterialTheme.typography.titleLarge)
+                        val qr = remember(me.pin) { qrBitmap(me.pin) }
+                        if (qr != null) Image(qr, contentDescription = "Barcode PIN saya", modifier = Modifier.size(180.dp))
+                        Text("Minta teman memindai barcode ini untuk menambah kamu.", color = Color.Gray)
                         Button(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("BBMe PIN", me.pin)) }) { Text("Salin PIN") }
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
@@ -300,20 +318,33 @@ private fun OnlineRoot() {
                     }
                 }
                 if (showDelete) AlertDialog(onDismissRequest = { showDelete = false }, title = { Text("Hapus akun?") }, text = { Text("Akun " + me.name + " (" + me.pin + ") dan semua pesannya akan dihapus dari server dan tidak bisa kembali.") }, confirmButton = { TextButton(onClick = { showDelete = false; busy = true; error = ""; scope.launch { try { request("/account", me.token, method = "DELETE"); prefs.edit().clear().apply(); account = null; peers.clear(); messages.clear(); pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; tab = 0 } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal menghapus akun" } finally { busy = false } } }) { Text("Hapus", color = Color.Red) } }, dismissButton = { TextButton(onClick = { showDelete = false }) { Text("Batal") } })
+                fun addFriendByPin(pin: String) {
+                    busy = true; error = ""
+                    scope.launch {
+                        try { val j = request("/contact?pin=" + pin, me.token); val peer = Peer(j.getString("pin"), j.getString("name")); addPeer(peer); pinEntry = ""; showAdd = false; tab = 0; showChat(peer) }
+                        catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal menambah kontak" } finally { busy = false }
+                    }
+                }
+                fun scanPin() {
+                    val act = context as? Activity ?: run { error = "Tidak bisa membuka kamera"; return }
+                    val options = GmsBarcodeScannerOptions.Builder().setBarcodeFormats(Barcode.QR_CODE).build()
+                    GmsBarcodeScanning.getClient(act, options).startScan()
+                        .addOnSuccessListener { barcode ->
+                            val raw = (barcode.rawValue ?: "").uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(12)
+                            if (raw.length == 12 && raw != me.pin) addFriendByPin(raw) else error = "Barcode bukan PIN BBMe yang benar"
+                        }
+                        .addOnFailureListener { e -> error = e.message ?: "Scan gagal" }
+                        .addOnCanceledListener { }
+                }
                 if (showAdd) AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("Tambah teman") }, text = {
                     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                         Text("Masukkan PIN BBMe teman (12 karakter).")
                         OutlinedTextField(pinEntry, { pinEntry = it.uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(12) }, label = { Text("PIN teman") }, singleLine = true)
+                        TextButton(onClick = { scanPin() }) { Text("Scan barcode PIN") }
                         if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error)
                     }
                 }, confirmButton = {
-                    TextButton(enabled = !busy && pinEntry.length == 12 && pinEntry != me.pin, onClick = {
-                        val entered = pinEntry; busy = true; error = ""
-                        scope.launch {
-                            try { val j = request("/contact?pin=" + entered, me.token); val p = Peer(j.getString("pin"), j.getString("name")); addPeer(p); pinEntry = ""; showAdd = false; tab = 0; showChat(p) }
-                            catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal menambah kontak" } finally { busy = false }
-                        }
-                    }) { Text(if (busy) "Mencari..." else "Tambah") }
+                    TextButton(enabled = !busy && pinEntry.length == 12 && pinEntry != me.pin, onClick = { addFriendByPin(pinEntry) }) { Text(if (busy) "Mencari..." else "Tambah") }
                 }, dismissButton = { TextButton(onClick = { showAdd = false; error = "" }) { Text("Batal") } })
                 options?.let { p -> AlertDialog(onDismissRequest = { options = null }, title = { Text(p.name) }, text = {
                     Column {
