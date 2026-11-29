@@ -12,10 +12,28 @@ const hashPassword = async (password,salt) => {
 const validUser = u => /^[a-z0-9._]{3,20}$/.test(u);
 const validPass = p => typeof p==='string' && p.length>=6 && p.length<=128;
 const same = (a,b) => { if(a.length!==b.length)return false; let d=0; for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
+const b64url = bytes => btoa(String.fromCharCode(...new Uint8Array(bytes))).replaceAll('+','-').replaceAll('/','_').replaceAll('=','');
+const enc = str => b64url(new TextEncoder().encode(str));
+let cachedAccess = null;
+async function firebaseAccess(env) {
+  const account=JSON.parse(env.FIREBASE_SERVICE_ACCOUNT||'{}');
+  if(account.project_id!=='bbme-177f4'||!account.private_key||!account.client_email)throw Error('FCM configuration missing');
+  const now=Math.floor(Date.now()/1000);
+  if(cachedAccess && cachedAccess.until>now+60)return cachedAccess.token;
+  const unsigned=enc(JSON.stringify({alg:'RS256',typ:'JWT'}))+'.'+enc(JSON.stringify({iss:account.client_email,scope:'https://www.googleapis.com/auth/firebase.messaging',aud:'https://oauth2.googleapis.com/token',iat:now,exp:now+3600}));
+  const pem=account.private_key.replace(/-----[^-]+-----/g,'').replace(/\s/g,'');
+  const key=await crypto.subtle.importKey('pkcs8',Uint8Array.from(atob(pem),c=>c.charCodeAt(0)),{name:'RSASSA-PKCS1-v1_5',hash:'SHA-256'},false,['sign']);
+  const assertion=unsigned+'.'+b64url(await crypto.subtle.sign('RSASSA-PKCS1-v1_5',key,new TextEncoder().encode(unsigned)));
+  const r=await fetch('https://oauth2.googleapis.com/token',{method:'POST',body:new URLSearchParams({grant_type:'urn:ietf:params:oauth:grant-type:jwt-bearer',assertion})});
+  if(!r.ok)throw Error('FCM authorization failed');
+  const d=await r.json();cachedAccess={token:d.access_token,until:now+Math.min(Number(d.expires_in)||3600,3600)};return cachedAccess.token;
+}
 export class Messenger {
-  constructor(ctx) {
+  constructor(ctx,env) {
+    this.ctx=ctx;this.env=env;
     this.storage=ctx.storage;
     this.sql=ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS fcm_devices(pin TEXT PRIMARY KEY, session TEXT NOT NULL, token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS auth_limits(key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL)');
@@ -32,6 +50,18 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS story_chunks(story_id INTEGER NOT NULL, part INTEGER NOT NULL, media TEXT NOT NULL, PRIMARY KEY(story_id,part))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, body TEXT NOT NULL, mime TEXT NOT NULL, media TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec("CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL, mode TEXT NOT NULL, offer TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, created INTEGER NOT NULL)");
+  }
+  push(pin,data) {
+    if(!this.env.FIREBASE_SERVICE_ACCOUNT)return;
+    this.ctx.waitUntil(this.sendPush(pin,data).catch(()=>console.warn('FCM delivery attempt failed')));
+  }
+  async sendPush(pin,data) {
+    const row=this.sql.exec('SELECT d.token,d.session FROM fcm_devices d JOIN users u ON u.pin=d.pin AND u.token=d.session WHERE d.pin=?',pin).toArray()[0];
+    if(!row)return;
+    const access=await firebaseAccess(this.env);
+    const ttl=data.kind==='call'?'90s':data.kind==='call_end'?'120s':'86400s';
+    const r=await fetch('https://fcm.googleapis.com/v1/projects/bbme-177f4/messages:send',{method:'POST',headers:{Authorization:'Bearer '+access,'Content-Type':'application/json'},body:JSON.stringify({message:{token:row.token,data:{...data,recipient:pin,session:await (async()=>hex(await crypto.subtle.digest('SHA-256',new TextEncoder().encode('bbme-push:'+row.session))))()},android:{priority:'HIGH',ttl,restricted_package_name:'com.example.bbme.messenger'}}})});
+    if(!r.ok){const d=await r.json().catch(()=>({}));if(d.error?.details?.some(x=>x.errorCode==='UNREGISTERED'))this.sql.exec('DELETE FROM fcm_devices WHERE pin=? AND token=?',pin,row.token);else throw Error('FCM HTTP '+r.status)}
   }
   async fetch(req) {
     const url=new URL(req.url);
@@ -88,6 +118,14 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if(url.pathname==='/push-token'&&req.method==='POST'){
+        const session=await digest(token);
+        if(p.action==='remove'){this.sql.exec('DELETE FROM fcm_devices WHERE pin=? AND session=?',me.pin,session);return reply({ok:true});}
+        const device=typeof p.token==='string'?p.token:'';
+        if(device.length<20||device.length>4096)return reply({error:'Invalid FCM token'},400);
+        this.storage.transactionSync(()=>{this.sql.exec('DELETE FROM fcm_devices WHERE token=?',device);this.sql.exec('INSERT OR REPLACE INTO fcm_devices VALUES (?,?,?,?)',me.pin,session,device,Date.now());});
+        return reply({ok:true});
+      }
       if(url.pathname==='/encryption-key'){
         if(req.method==='POST'){
           const pub=typeof p.pub==='string'?p.pub:'';
@@ -185,6 +223,7 @@ export class Messenger {
         this.sql.exec('DELETE FROM credentials WHERE pin=?',pin);
         this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
         this.sql.exec('DELETE FROM encryption_keys WHERE pin=?',pin);
+        this.sql.exec('DELETE FROM fcm_devices WHERE pin=?',pin);
         this.sql.exec('DELETE FROM users WHERE pin=?',pin);
         return reply({ok:true});
       }
@@ -197,7 +236,7 @@ export class Messenger {
           const to=String(p.to||'').toUpperCase(),mime=String(p.mime||''),media=String(p.media||'');
           if(to===me.pin||!['image/jpeg','image/png','image/webp','video/mp4','e2:image/jpeg','e2:image/png','e2:image/webp','e2:video/mp4'].includes(mime)||!media||media.length>11185000||!/^[A-Za-z0-9+/]+={0,2}$/.test(media))return reply({error:'Media tidak valid atau melebihi 8 MB'},400);
           if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
-          const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.includes('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});return reply(item,201);
+          const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.includes('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});this.push(to,{kind:'message',id:String(item.id)});return reply(item,201);
         }
         if(req.method==='GET'){
           const id=Number(url.searchParams.get('id')||0);
@@ -210,7 +249,7 @@ export class Messenger {
         const to=String(p.to||'').toUpperCase(),body=typeof p.body==='string'?p.body.trim():'';
         if(!body||body.length>(body.startsWith('E2V1:')?24000:4000)||to===me.pin)return reply({error:'Invalid message'},400);
         if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
-        return reply(this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,body,Date.now()).toArray()[0],201);
+        const item=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,body,Date.now()).toArray()[0];this.push(to,{kind:body==='PING!'?'ping':'message',id:String(item.id)});return reply(item,201);
       }
       if(url.pathname==='/messages'&&req.method==='GET'){
         const after=Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0));
@@ -261,7 +300,7 @@ export class Messenger {
           if(to===me.pin||!['audio','video'].includes(mode)||!offer.startsWith('v=0')||offer.length>80000)return reply({error:'Invalid call'},400);
           if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
           if(this.sql.exec("SELECT id FROM calls WHERE state IN ('ringing','accepted') AND (caller IN (?,?) OR callee IN (?,?))",me.pin,to,me.pin,to).toArray().length)return reply({error:'User busy'},409);
-          const id=crypto.randomUUID();this.sql.exec("INSERT INTO calls(id,caller,callee,mode,offer,state,created) VALUES (?,?,?,?,?,'ringing',?)",id,me.pin,to,mode,offer,now);return reply({id},201);
+          const id=crypto.randomUUID();this.sql.exec("INSERT INTO calls(id,caller,callee,mode,offer,state,created) VALUES (?,?,?,?,?,'ringing',?)",id,me.pin,to,mode,offer,now);this.push(to,{kind:'call',id,mode,created:String(now)});return reply({id},201);
         }
       }
       if(url.pathname==='/call'){
@@ -270,7 +309,7 @@ export class Messenger {
         if(c.created<Date.now()-7200000 || (c.state==='ringing'&&c.created<Date.now()-90000)){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);c.state='ended';}
         if(req.method==='GET')return reply(c);
         if(req.method==='POST'){
-          if(p.action==='end'){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);return reply({ok:true});}
+          if(p.action==='end'){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);this.push(c.caller===me.pin?c.callee:c.caller,{kind:'call_end',id});return reply({ok:true});}
           if(p.action==='answer'&&me.pin===c.callee&&c.state==='ringing'&&typeof p.answer==='string'&&p.answer.startsWith('v=0')&&p.answer.length<=80000){this.sql.exec("UPDATE calls SET state='accepted',answer=? WHERE id=?",p.answer,id);return reply({ok:true});}
           return reply({error:'Invalid call state'},409);
         }
@@ -279,3 +318,4 @@ export class Messenger {
     }catch{return reply({error:'Server error'},500)}
   }
 }
+

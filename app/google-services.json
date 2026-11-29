@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "415604299609",
+    "project_id": "bbme-177f4",
+    "storage_bucket": "bbme-177f4.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:415604299609:android:8cc6ee93ef88c9bda99e48",
+        "android_client_info": {
+          "package_name": "com.example.bbme.messenger"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyBUajHN-Y0uPk1MWqCrQgV1sqaETqGXeV4"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

@@ -84,6 +84,9 @@ import com.google.mlkit.vision.codescanner.GmsBarcodeScanning
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.qrcode.QRCodeWriter
 import org.json.JSONObject
+import com.google.firebase.messaging.FirebaseMessaging
+import com.google.firebase.messaging.FirebaseMessagingService
+import com.google.firebase.messaging.RemoteMessage
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
@@ -149,7 +152,7 @@ private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
             AboutLine("Nama paket", context.packageName)
             AboutLine("Pengembang", "Andi Kore")
             AboutLine("Server", "Cloudflare Workers")
-            AboutLine("Notifikasi", "Layanan latar belakang; FCM belum aktif")
+            AboutLine("Notifikasi", "Firebase Cloud Messaging (beta)")
             Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Text("Status server", color = ClassicMuted, modifier = Modifier.weight(1f), fontSize = 13.sp)
                 ConnectionDot(connected, 12)
@@ -166,13 +169,13 @@ private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
             Text("Kelebihan", fontWeight = FontWeight.Bold)
             listOf("Pendaftaran tanpa nomor telepon atau email", "Identitas pengguna berbasis PIN", "Tampilan messenger klasik", "Komunikasi teks, suara dan video").forEach { Text("• " + it, fontSize = 14.sp) }
             Text("Batasan", fontWeight = FontWeight.Bold)
-            listOf("Membutuhkan koneksi internet", "Kualitas panggilan bergantung pada jaringan", "Panggilan masih eksperimental; aplikasi perlu terbuka pada kedua perangkat", "Notifikasi latar belakang bergantung pada izin dan pengaturan Android; integrasi FCM belum aktif", "Grup belum tersedia").forEach { Text("• " + it, fontSize = 14.sp) }
+            listOf("Membutuhkan koneksi internet", "Kualitas panggilan bergantung pada jaringan", "Panggilan masih eksperimental; penerima perlu membuka notifikasi untuk menjawab", "Notifikasi latar belakang bergantung pada izin, jaringan, Google Play Services dan pengaturan Android", "Grup belum tersedia").forEach { Text("• " + it, fontSize = 14.sp) }
         }
         AboutSection("Tentang Pengembangan") {
             Text("BBMe adalah proyek messenger independen yang terinspirasi oleh pengalaman komunikasi klasik, untuk menghadirkan kembali kesederhanaan dan kehangatan berkirim pesan.", fontSize = 14.sp)
             Text("BBMe tidak berafiliasi dengan BlackBerry Limited maupun layanan resmi BlackBerry Messenger.", color = ClassicMuted, fontSize = 13.sp)
             Text("Teknologi", fontWeight = FontWeight.Bold)
-            Text("Kotlin • Jetpack Compose • WebRTC • Cloudflare • Firebase (persiapan FCM)", fontSize = 13.sp)
+            Text("Kotlin • Jetpack Compose • WebRTC • Cloudflare • Firebase Cloud Messaging", fontSize = 13.sp)
             Text("Lisensi", fontWeight = FontWeight.Bold)
             Text("BBMe © 2026 Andi Kore. Komponen pihak ketiga mengikuti lisensinya masing-masing.", fontSize = 13.sp)
         }
@@ -395,8 +398,9 @@ private object BbmeAlerts {
     }
     fun clearCall(c:Context) { ringingId=""; stop("call"); if(callVibrating){runCatching{vibrator(c).cancel()};callVibrating=false}; nm(c).cancel(9002) }
     fun suppress(c:Context,id:String) { if(id.isNotBlank()) { suppressedId=id; clearCall(c) } }
+    fun endById(c:Context,id:String) { if(id.isNotBlank()) { suppressedId=id; if(ringingId==id) clearCall(c) } }
     fun observeCall(c:Context,item:JSONObject?) {
-        if(item==null) { clearCall(c); suppressedId=""; return }
+        if(item==null) { clearCall(c); return }
         val id=item.getString("id")
         if(id==suppressedId || !permitted(c,"call")) { clearCall(c); return }
         if(id==ringingId) return
@@ -404,6 +408,7 @@ private object BbmeAlerts {
         val label=if(item.optString("mode")=="video") "Panggilan video masuk" else "Panggilan suara masuk"
         nm(c).notify(9002,BbmeNotify.build(c,channel("call"),label,item.optString("name","BBMe")+" • Ketuk untuk membuka"))
         play(c,"call",loop=true)
+        android.os.Handler(android.os.Looper.getMainLooper()).postDelayed({ if(ringingId==id) endById(c,id) }, 90000L)
         if(prefs(c).getBoolean("call_vibrate",true) && audio(c).ringerMode!=AudioManager.RINGER_MODE_SILENT) runCatching {
             val pattern=longArrayOf(0,700,450,700,1600)
             if(Build.VERSION.SDK_INT>=26) vibrator(c).vibrate(VibrationEffect.createWaveform(pattern,0)) else vibrator(c).vibrate(pattern,0)
@@ -434,6 +439,14 @@ private fun AlertSoundSettings() {
 }
 private object BbmeNotify {
     @Volatile var visible = false
+    fun markAlert(c:Context,pin:String,id:Long):Boolean {
+        val prefs=c.getSharedPreferences("bbme_push_alerts",Context.MODE_PRIVATE)
+        val key="seen_"+pin
+        val ids=prefs.getStringSet(key,emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toMutableSet()
+        if(!ids.add(id))return false
+        prefs.edit().putStringSet(key,ids.sortedDescending().take(256).map { it.toString() }.toSet()).apply()
+        return true
+    }
     fun ensure(c: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
             val n = c.getSystemService(NotificationManager::class.java)
@@ -458,6 +471,58 @@ private object BbmeNotify {
         return builder.build()
     }
     fun start(c: Context) { if(allowed(c)) runCatching { val i=Intent(c,BbmeNotificationService::class.java); if(Build.VERSION.SDK_INT>=26)c.startForegroundService(i) else c.startService(i) } }
+}
+private object BbmePush {
+    fun register(c:Context) {
+        runCatching {
+            FirebaseMessaging.getInstance().token.addOnSuccessListener { token -> upload(c.applicationContext,token) }
+        }
+    }
+    fun upload(c:Context,deviceToken:String) {
+        val prefs=c.getSharedPreferences("online_account",Context.MODE_PRIVATE)
+        val session=prefs.getString("token",null) ?: return
+        CoroutineScope(Dispatchers.IO).launch {
+            repeat(4) {
+                if(prefs.getString("token",null)!=session)return@launch
+                try { request("/push-token",session,JSONObject().put("token",deviceToken)); return@launch }
+                catch(e:CancellationException){throw e} catch(_:Exception){delay(3000L*(it+1))}
+            }
+        }
+    }
+    fun hash(s:String):String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
+}
+class BbmeFirebaseService : FirebaseMessagingService() {
+    override fun onNewToken(token:String) { BbmePush.upload(applicationContext,token) }
+    override fun onMessageReceived(message:RemoteMessage) {
+        val data=message.data
+        val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
+        val pin=prefs.getString("pin",null) ?: return
+        val session=prefs.getString("token",null) ?: return
+        if(data["recipient"]!=pin || data["session"]!=BbmePush.hash("bbme-push:"+BbmePush.hash(session)))return
+        val kind=data["kind"] ?: return
+        val id=data["id"] ?: return
+        val c=applicationContext
+        runBlocking {
+            withContext(Dispatchers.Main) {
+                if(prefs.getString("token",null)!=session)return@withContext
+                BbmeNotify.ensure(c)
+                if(kind=="call_end") { BbmeAlerts.endById(c,id); return@withContext }
+                if(!BbmeNotify.allowed(c))return@withContext
+                if(kind=="call") {
+                    val created=data["created"]?.toLongOrNull() ?: return@withContext
+                    if(System.currentTimeMillis()-created>=90000L)return@withContext
+                    BbmeAlerts.observeCall(c,JSONObject().put("id",id).put("mode",data["mode"] ?: "audio").put("name","Kontak BBMe"))
+                } else if(kind=="message" || kind=="ping") {
+                    val mid=id.toLongOrNull() ?: return@withContext
+                    if(!BbmeNotify.visible && BbmeNotify.markAlert(c,pin,mid)){
+                        val title=if(kind=="ping") "PING!!!" else "Pesan baru BBMe"
+                        c.getSystemService(NotificationManager::class.java).notify((mid%2000000000L).toInt()+10000,BbmeNotify.build(c,BbmeAlerts.channel(kind),title,"Ketuk untuk membuka BBMe"))
+                        BbmeAlerts.play(c,kind)
+                    }
+                }
+            }
+        }
+    }
 }
 class BbmeNotificationService : Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
@@ -491,7 +556,7 @@ class BbmeNotificationService : Service() {
                     val initial=cursor<0L
                     for(i in 0 until rows.length()) {
                         val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
-                        if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L)) {
+                        if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L) && BbmeNotify.markAlert(this@BbmeNotificationService,pin,id)) {
                             val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
                             val kind=if(ping) "ping" else "message"; getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,BbmeAlerts.channel(kind),if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body)); BbmeAlerts.play(this@BbmeNotificationService,kind)
                         }
@@ -509,7 +574,7 @@ class BbmeNotificationService : Service() {
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
 }
 class OnlineActivity : ComponentActivity() {
-    override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) BbmeNotify.start(this) }
+    override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) { BbmeNotify.start(this); BbmePush.register(this) } }
     override fun onPause() { BbmeNotify.visible=false; super.onPause() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -628,7 +693,7 @@ private fun OnlineRoot() {
         if (prefs.getString("pin", "") != a.pin) { clearAccountState(); prefs.edit().clear().apply() }
         linkedUsername = j.optString("username")
         prefs.edit().putString("pin", a.pin).putString("name", a.name).putString("token", a.token).putString("username", linkedUsername).apply()
-        account = a; recoveryShown = j.optString("recovery"); clearSecrets()
+        account = a; recoveryShown = j.optString("recovery"); clearSecrets(); BbmePush.register(context)
     }
     suspend fun syncContacts(token: String) {
         for (batch in peers.map { it.pin }.chunked(100)) request("/contacts", token, JSONObject().put("pins", JSONArray(batch)))
@@ -841,7 +906,7 @@ private fun OnlineRoot() {
                         else {
                             Text("Username: " + linkedUsername)
                             TextButton(enabled = !busy, onClick = { oldPin = ""; migrateCode = ""; error = ""; migrateDialog = true }) { Text("Pindahkan PIN dari BBMe lama") }
-                            TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { syncContacts(me.token); prefs.edit().remove("token").apply(); account = null; username = linkedUsername; linkedUsername = ""; clearSecrets(); clearAccountState(); authMode = "login" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal sinkronisasi kontak" } finally { busy = false } } }) { Text("Keluar akun") }
+                            TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { syncContacts(me.token); runCatching { request("/push-token",me.token,JSONObject().put("action","remove")) }; prefs.edit().remove("token").apply(); account = null; username = linkedUsername; linkedUsername = ""; clearSecrets(); clearAccountState(); authMode = "login" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal sinkronisasi kontak" } finally { busy = false } } }) { Text("Keluar akun") }
                         }
                         HorizontalDivider()
                         Text("NOTIFIKASI & PING", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
@@ -851,7 +916,7 @@ private fun OnlineRoot() {
                         HorizontalDivider()
                         Text("KONEKSI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         ConnectionDot(connected, 13)
-                        Text("Panggilan membutuhkan aplikasi terbuka pada kedua perangkat.", color = Color.Gray)
+                        Text("Notifikasi panggilan dapat masuk di latar belakang melalui FCM; ketuk untuk menerima.", color = Color.Gray)
                         HorizontalDivider()
                         Text("PRIVASI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text("E2EE beta untuk chat dan lampiran setelah verifikasi kontak. Story, PING, panggilan dan pesan lama belum termasuk. Kunci hanya di perangkat; jangan hapus data aplikasi.", color = Color.Gray)
@@ -876,7 +941,7 @@ private fun OnlineRoot() {
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
                         Text("BBMe Beta • Chat E2EE setelah verifikasi kontak.", color = Color.Gray)
-                        Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup belum tersedia.", color = Color.Gray)
+                        Text("Panggilan eksperimental; ketuk notifikasi panggilan untuk menerima. Grup belum tersedia.", color = Color.Gray)
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(ClassicNavy), verticalAlignment = Alignment.CenterVertically) {
@@ -1255,4 +1320,5 @@ private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: Strin
     DisposableEffect(file) { onDispose { file?.delete() } }
     AlertDialog(onDismissRequest=close,title={Text(if(message.mime.contains("image/")) "Foto" else "Video")},text={Column(Modifier.fillMaxWidth()) { if(failure.isNotBlank()) Text(failure) else if(image!=null) Image(image!!,contentDescription="Foto chat",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit) else if(file!=null) AndroidView(factory={c->VideoView(c).apply { setVideoPath(file.absolutePath); val controller=android.widget.MediaController(c); controller.setAnchorView(this); setMediaController(controller); setOnPreparedListener { start() } } },modifier=Modifier.fillMaxWidth().height(300.dp)) else CircularProgressIndicator() }},confirmButton={TextButton(onClick=close){Text("Tutup")}})
 }
+
 
