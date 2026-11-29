@@ -361,7 +361,7 @@ private fun OnlineRoot() {
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         val pending = pendingCall
         if (pending != null && grants[Manifest.permission.RECORD_AUDIO] == true && (pending.mode != "video" || grants[Manifest.permission.CAMERA] == true)) { call = pending; incoming = null }
-        else error = "Izin mikrofon/kamera diperlukan untuk panggilan."
+        else if (pending != null) error = "Izin mikrofon/kamera diperlukan untuk panggilan."
         pendingCall = null
     }
     fun startCall(spec: CallSpec) {
@@ -492,9 +492,16 @@ private fun OnlineRoot() {
         while (true) {
             try {
                 val arr = request("/calls", me.token).getJSONArray("calls")
-                if (arr.length() > 0) { val j = arr.getJSONObject(0); incoming = CallSpec(j.getString("caller"), j.getString("name"), j.getString("mode"), j.getString("id")) } else incoming = null
+                val previous = incoming
+                val available = (0 until arr.length()).map { i -> arr.getJSONObject(i) }
+                if (previous != null && available.none { it.getString("id") == previous.id }) {
+                    if (pendingCall?.id == previous.id) pendingCall = null
+                    android.widget.Toast.makeText(context, "Panggilan diakhiri", android.widget.Toast.LENGTH_SHORT).show()
+                }
+                val j = available.firstOrNull { it.getString("id") == previous?.id } ?: available.firstOrNull()
+                incoming = j?.let { CallSpec(it.getString("caller"), it.getString("name"), it.getString("mode"), it.getString("id")) }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-            delay(3000)
+            delay(1000)
         }
     }
     if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
@@ -876,8 +883,9 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Tutup") } }) }
 }
 
-private class CallBridge(private val id: java.util.concurrent.atomic.AtomicReference<String>) {
+private class CallBridge(private val id: java.util.concurrent.atomic.AtomicReference<String>, private val creating: java.util.concurrent.atomic.AtomicBoolean) {
     @android.webkit.JavascriptInterface fun setId(value: String) { if (value.matches(Regex("[a-f0-9-]{36}"))) id.set(value) }
+    @android.webkit.JavascriptInterface fun setCreating(value: Boolean) { creating.set(value) }
 }
 
 @Composable
@@ -885,7 +893,10 @@ private fun CallScreen(spec: CallSpec, token: String, onClose: () -> Unit) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val id = remember(spec) { java.util.concurrent.atomic.AtomicReference(spec.id) }
-    var closing by remember { mutableStateOf(false) }
+    val creating = remember(spec) { java.util.concurrent.atomic.AtomicBoolean(false) }
+    var closing by remember(spec) { mutableStateOf(false) }
+    var closeError by remember(spec) { mutableStateOf("") }
+    var finished by remember(spec) { mutableStateOf(false) }
     val audioManager = remember { context.getSystemService(Context.AUDIO_SERVICE) as AudioManager }
     DisposableEffect(spec) {
         val previousMode = audioManager.mode
@@ -901,7 +912,7 @@ private fun CallScreen(spec: CallSpec, token: String, onClose: () -> Unit) {
             isFocusableInTouchMode = true
             settings.allowFileAccess = false
             settings.allowContentAccess = false
-            addJavascriptInterface(CallBridge(id), "BBMeNative")
+            addJavascriptInterface(CallBridge(id, creating), "BBMeNative")
             webViewClient = object : WebViewClient() {
                 override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean = true
             }
@@ -918,17 +929,57 @@ private fun CallScreen(spec: CallSpec, token: String, onClose: () -> Unit) {
             loadDataWithBaseURL(API + "/", CALL_HTML.replace("__CONFIG__", config), "text/html", "UTF-8", null)
         }
     }
-    fun close() {
-        if (closing) return
+    fun finish() {
+        if (finished) return
+        finished = true
         closing = true
         web.evaluateJavascript("stopMedia()", null)
-        scope.launch { try { val callId = id.get(); if (callId.isNotBlank()) request("/call", token, JSONObject().put("id", callId).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} finally { onClose() } }
+        android.widget.Toast.makeText(context, "Panggilan diakhiri", android.widget.Toast.LENGTH_SHORT).show()
+        onClose()
+    }
+    // Native polling works even before the recipient starts the microphone.
+    LaunchedEffect(spec, token) {
+        while (!finished) {
+            val callId = id.get()
+            if (callId.isNotBlank()) {
+                try {
+                    val state = request("/call?id=" + callId, token).optString("state")
+                    if (state == "ended") { finish(); break }
+                } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            }
+            delay(1000)
+        }
+    }
+    fun close() {
+        if (closing || finished) return
+        closing = true
+        closeError = ""
+        web.evaluateJavascript("stopMedia()") {
+            scope.launch {
+                try {
+                    // Wait for any outgoing offer POST already in flight, so it cannot leave a ringing call behind.
+                    while (creating.get()) delay(100)
+                    val callId = id.get()
+                    if (callId.isNotBlank()) {
+                        var ended = false
+                        repeat(3) {
+                            if (!ended) try {
+                                request("/call", token, JSONObject().put("id", callId).put("action", "end")); ended = true
+                            } catch (e: CancellationException) { throw e } catch (_: Exception) { delay(500) }
+                        }
+                        if (!ended) error("Gagal mengakhiri panggilan di server. Coba lagi.")
+                    }
+                    finish()
+                } catch (e: CancellationException) { throw e } catch (e: Exception) { closeError = e.message ?: "Koneksi terputus. Coba lagi."; closing = false }
+            }
+        }
     }
     BackHandler { close() }
     DisposableEffect(web) { onDispose { web.stopLoading(); web.removeJavascriptInterface("BBMeNative"); web.destroy() } }
     Column(Modifier.fillMaxSize().systemBarsPadding().background(Color(0xFF10283F))) {
         Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ClassicAvatar(spec.name,48); Spacer(Modifier.width(12.dp)); Column { Text(spec.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White); Text(if(spec.mode == "video") "Panggilan video" else "Panggilan suara", color = Color(0xFFD9F0FF), fontSize = 13.sp) } }
         AndroidView(factory = { web.apply { requestFocus() } }, modifier = Modifier.weight(1f).fillMaxWidth())
+        if(closeError.isNotBlank()) Text(closeError, color = Color.White, modifier = Modifier.padding(horizontal = 16.dp))
         Button(onClick = { close() }, enabled = !closing, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)), modifier = Modifier.align(Alignment.CenterHorizontally).padding(16.dp)) { Text(if (closing) "Mengakhiri…" else "Akhiri panggilan") }
     }
 }
@@ -939,7 +990,7 @@ body{font-family:sans-serif;background:#10283f;color:white;text-align:center;mar
 </style></head><body><video id="remote" autoplay playsinline></video><video id="local" autoplay muted playsinline></video><div id="videoPanel"><div class="videoPane"><canvas id="remoteCanvas" width="360" height="480"></canvas><span>Lawan bicara</span></div><div class="videoPane"><canvas id="localCanvas" width="360" height="480"></canvas><span>Kamera saya</span></div></div><details style="font-size:12px"><summary>Info koneksi</summary><p id="cameraInfo" style="white-space:pre-line"></p></details><p id="state">Tekan mulai untuk mengaktifkan mikrofon.</p><button id="start" onclick="begin()">Mulai panggilan</button><button id="mute" onclick="mute()" disabled>Bisukan mikrofon</button><button id="cam" onclick="toggleCamera()" disabled>Matikan kamera</button><script>
 const cfg=__CONFIG__, status=document.getElementById('state');let pc,stream,callId=cfg.id,stopped=false,busy=false,mediaReady=false,videoTrack=null,videoSender=null,switching=false;const remoteStream=new MediaStream();let cameraError='',remoteError='',diagnosticsTimer=null,renderTimer=null;const localEl=document.getElementById('local'),remoteEl=document.getElementById('remote');const pause=ms=>new Promise(r=>setTimeout(r,ms));
 async function api(path,data){const h={Authorization:'Bearer '+cfg.token};const o={headers:h};if(data){h['Content-Type']='application/json';o.method='POST';o.body=JSON.stringify(data)}const r=await fetch(path,o);const j=await r.json();if(!r.ok)throw Error(j.error||'HTTP '+r.status);return j}
-function stopMedia(){stopped=true;clearInterval(diagnosticsTimer);diagnosticsTimer=null;clearInterval(renderTimer);renderTimer=null;clearCanvas('localCanvas');clearCanvas('remoteCanvas');if(videoTrack)videoTrack.stop();if(stream)stream.getTracks().forEach(t=>t.stop());if(pc)pc.close();stream=null;pc=null;videoTrack=null;videoSender=null;document.getElementById('local').srcObject=null;document.getElementById('remote').srcObject=null;document.getElementById('mute').disabled=true;document.getElementById('cam').disabled=true;status.textContent='Panggilan berakhir';}
+function stopMedia(){stopped=true;clearInterval(diagnosticsTimer);diagnosticsTimer=null;clearInterval(renderTimer);renderTimer=null;clearCanvas('localCanvas');clearCanvas('remoteCanvas');if(videoTrack)videoTrack.stop();if(stream)stream.getTracks().forEach(t=>t.stop());if(pc)pc.close();stream=null;pc=null;videoTrack=null;videoSender=null;document.getElementById('local').srcObject=null;document.getElementById('remote').srcObject=null;document.getElementById('mute').disabled=true;document.getElementById('cam').disabled=true;document.getElementById('start').style.display='none';status.textContent='Panggilan diakhiri';}
 function mute(){if(!stream)return;const t=stream.getAudioTracks()[0];if(t){t.enabled=!t.enabled;document.getElementById('mute').textContent=t.enabled?'Bisukan mikrofon':'Aktifkan mikrofon'}}
 function playVideo(el){if(el.srcObject&&el.paused)el.play().catch(e=>{if(e.name!=='AbortError'){if(el===localEl)cameraError=e.message;else remoteError=e.message}})}
 function preview(track){if((localEl.srcObject&&localEl.srcObject.getVideoTracks()[0])!==track){localEl.srcObject=track?new MediaStream([track]):null}localEl.muted=true;if(track)playVideo(localEl);else clearCanvas('localCanvas');document.getElementById('cam').textContent=track?'Matikan kamera':'Aktifkan kamera'}
@@ -950,7 +1001,7 @@ localEl.addEventListener('loadedmetadata',()=>playVideo(localEl));remoteEl.addEv
 async function captureVideo(){let last;for(const video of [{facingMode:'user',width:{ideal:640},height:{ideal:480}},{facingMode:'user'},true]){try{return (await navigator.mediaDevices.getUserMedia({audio:false,video})).getVideoTracks()[0]}catch(e){last=e;if(e.name==='NotAllowedError'||e.name==='SecurityError')throw e;await pause(400)}}throw last}
 async function toggleCamera(){if(!videoSender||stopped||switching)return;switching=true;const btn=document.getElementById('cam');btn.disabled=true;let fresh;try{if(videoTrack){await videoSender.replaceTrack(null);videoTrack.stop();stream.removeTrack(videoTrack);videoTrack=null;preview(null)}else{fresh=await captureVideo();if(stopped){fresh.stop();return}await videoSender.replaceTrack(fresh);stream.addTrack(fresh);videoTrack=fresh;cameraError='';preview(fresh)}}catch(e){if(fresh&&fresh!==videoTrack)fresh.stop();cameraError=e.name+': '+e.message;status.textContent='Kamera: '+(e.message||e.name)}finally{switching=false;btn.disabled=stopped}}
 async function videoDiagnostics(){if(stopped||!pc)return;let sent=0,received=0,decoded=0;try{const stats=await pc.getStats();stats.forEach(r=>{if((r.kind||r.mediaType)==='video'){if(r.type==='outbound-rtp')sent+=r.framesEncoded||0;if(r.type==='inbound-rtp'){received+=r.packetsReceived||0;decoded+=r.framesDecoded||0}}})}catch(e){}const info=document.getElementById('cameraInfo');info.textContent=['Kamera: '+(videoTrack?videoTrack.readyState+(videoTrack.muted?' / muted':''):'mati atau gagal'), 'Lokal: '+localEl.videoWidth+'x'+localEl.videoHeight+' | Lawan: '+remoteEl.videoWidth+'x'+remoteEl.videoHeight,'Frame dikirim: '+sent+' | Paket diterima: '+received+' | Frame tampil: '+decoded,cameraError,remoteError].filter(Boolean).join(String.fromCharCode(10))}
-async function gather(){if(pc.iceGatheringState==='complete')return;await new Promise(resolve=>{const f=()=>{if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',f);resolve()}};pc.addEventListener('icegatheringstatechange',f);setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',f);resolve()},9000)})}
+async function gather(){const connection=pc;if(!connection||connection.iceGatheringState==='complete')return;await new Promise(resolve=>{const f=()=>{if(connection.iceGatheringState==='complete'){connection.removeEventListener('icegatheringstatechange',f);resolve()}};connection.addEventListener('icegatheringstatechange',f);setTimeout(()=>{connection.removeEventListener('icegatheringstatechange',f);resolve()},9000)})}
 async function captureAudio(){
  if(!navigator.mediaDevices||!navigator.mediaDevices.getUserMedia)throw Error('WebView perangkat tidak mendukung akses mikrofon');
  let last;for(const constraints of [{audio:true,video:false},{audio:{echoCancellation:false,noiseSuppression:false,autoGainControl:false},video:false}]){
@@ -965,9 +1016,9 @@ if(stopped){stream.getTracks().forEach(t=>t.stop());if(videoTrack)videoTrack.sto
 if(video){if(!videoTrack){try{videoTrack=await captureVideo()}catch(e){cameraError=e.name+': '+e.message}}if(stopped){if(videoTrack)videoTrack.stop();return}if(videoTrack){stream.addTrack(videoTrack);cameraError=''}else status.textContent='Kamera belum tersedia; audio tetap aktif';diagnosticsTimer=setInterval(videoDiagnostics,1500)}
 mediaReady=true;start.style.display='none';document.getElementById('mute').disabled=false;if(video)preview(videoTrack);
 pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});stream.getAudioTracks().forEach(t=>pc.addTrack(t,stream));if(video){videoSender=videoTrack?pc.addTrack(videoTrack,stream):pc.addTransceiver('video',{direction:'sendrecv'}).sender;document.getElementById('cam').disabled=false}pc.ontrack=e=>{if(!remoteStream.getTracks().some(t=>t.id===e.track.id))remoteStream.addTrack(e.track);if(remoteEl.srcObject!==remoteStream)remoteEl.srcObject=remoteStream;e.track.addEventListener('unmute',()=>playVideo(remoteEl));playVideo(remoteEl)};if(video){try{const trans=pc.getTransceivers().find(x=>x.sender===videoSender);const codecs=RTCRtpReceiver.getCapabilities('video').codecs;const vp8=codecs.filter(x=>x.mimeType.toLowerCase()==='video/vp8');if(trans&&vp8.length&&trans.setCodecPreferences)trans.setCodecPreferences([...vp8,...codecs.filter(x=>x.mimeType.toLowerCase()!=='video/vp8')])}catch(e){}}pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected')status.textContent='Terhubung';else if(pc.connectionState==='failed')status.textContent='Koneksi P2P gagal; coba jaringan lain';else if(pc.connectionState==='disconnected')status.textContent='Koneksi terputus'};
-if(callId){const c=await api('/call?id='+callId);if(c.state!=='ringing')throw Error('Panggilan sudah berakhir');await pc.setRemoteDescription({type:'offer',sdp:c.offer});await pc.setLocalDescription(await pc.createAnswer());await gather();if(stopped)return;await api('/call',{id:callId,action:'answer',answer:pc.localDescription.sdp});status.textContent='Menghubungkan…'}else{await pc.setLocalDescription(await pc.createOffer());await gather();if(stopped)return;const c=await api('/calls',{to:cfg.pin,mode:cfg.mode,offer:pc.localDescription.sdp});callId=c.id;BBMeNative.setId(callId);if(stopped){await api('/call',{id:callId,action:'end'});return}status.textContent='Memanggil…'}
+if(callId){const c=await api('/call?id='+callId);if(c.state!=='ringing')throw Error('Panggilan sudah berakhir');await pc.setRemoteDescription({type:'offer',sdp:c.offer});await pc.setLocalDescription(await pc.createAnswer());await gather();if(stopped)return;await api('/call',{id:callId,action:'answer',answer:pc.localDescription.sdp});status.textContent='Menghubungkan…'}else{await pc.setLocalDescription(await pc.createOffer());await gather();if(stopped)return;BBMeNative.setCreating(true);try{const c=await api('/calls',{to:cfg.pin,mode:cfg.mode,offer:pc.localDescription.sdp});callId=c.id;BBMeNative.setId(callId)}finally{BBMeNative.setCreating(false)};if(stopped){await api('/call',{id:callId,action:'end'});return}status.textContent='Memanggil…'}
 while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stopMedia();return}if(!cfg.id&&c.state==='accepted'&&!pc.remoteDescription){await pc.setRemoteDescription({type:'answer',sdp:c.answer});if(pc.connectionState!=='connected')status.textContent='Menghubungkan…'}await pause(1800)}
- }catch(e){const msg=(e.name?e.name+': ':'')+(e.message||String(e));const retry=!mediaReady;stopMedia();status.textContent=retry?'Mikrofon/kamera gagal: '+msg+'. Periksa izin, akses mikrofon sistem, dan tutup aplikasi lain yang memakai audio.':'Panggilan gagal: '+msg;if(retry){start.disabled=false;start.style.display='inline-block';start.textContent='Coba lagi'}else if(callId)try{await api('/call',{id:callId,action:'end'})}catch(_){}}finally{busy=false}}
+ }catch(e){if(stopped)return;const msg=(e.name?e.name+': ':'')+(e.message||String(e));const retry=!mediaReady;stopMedia();status.textContent=retry?'Mikrofon/kamera gagal: '+msg+'. Periksa izin, akses mikrofon sistem, dan tutup aplikasi lain yang memakai audio.':'Panggilan gagal: '+msg;if(retry){start.disabled=false;start.style.display='inline-block';start.textContent='Coba lagi'}else if(callId)try{await api('/call',{id:callId,action:'end'})}catch(_){}}finally{busy=false}}
 </script></body></html>
 """.trimIndent()
 
