@@ -245,7 +245,7 @@ private object ChatCrypto {
     }
 }
 private object BbmeAlerts {
-    val names = listOf("Bawaan HP", "Classic Beep", "Bright Bells", "Double Tap", "Quick Alert", "Sky Chime", "Silver Ring", "Soft Note", "Rise", "Pulse", "Spark", "Morning", "Triad", "Echo", "Radar", "Momentum", "Nova", "Calm", "Amber", "Orbit", "Cobalt", "Signal", "Retro Beep", "Hening")
+    val names = listOf("Bawaan HP", "Classic Beep", "Bright Bells", "Double Tap", "Quick Alert", "Sky Chime", "Silver Ring", "Soft Note", "Rise", "Pulse", "Spark", "Morning", "Triad", "Echo", "Radar", "Momentum", "Nova", "Calm", "Amber", "Orbit", "Cobalt", "Signal", "Retro Beep", "Hening") + listOf("2 Loud (Pos-El)","3 Bells (Pos-El)","Action (Pos-El)","Adventurous (Pos-El)","Astute (Pos-El)","Attentive (Pos-El)","Confirm Remix (Pos-El)","Contentment (Pos-El)","Dimples (Pos-El)","Eager (Pos-El)","Greeter (Pos-El)","Light Speed (Pos-El)","Light Speed Remix (Pos-El)","Mental Note (Pos-El)","Prompt (Pos-El)","Pursuit (Pos-El)","Spirit (Pos-El)","Sunrise (Pos-El)","Urgent 1 (Pos-El)","Urgent 2 (Pos-El)","Zen Spirit (Pos-El)")
     private val notes = listOf(intArrayOf(0,7,12),intArrayOf(12,9,4),intArrayOf(7,7),intArrayOf(0,5,9,12),intArrayOf(2,9,14),intArrayOf(4,11,7,11),intArrayOf(0,4,7),intArrayOf(0,2,7,14),intArrayOf(5,5,12,5),intArrayOf(9,12,16),intArrayOf(0,7,4,12),intArrayOf(0,4,7,12),intArrayOf(12,7,12),intArrayOf(0,1,7,1),intArrayOf(2,7,9,14),intArrayOf(0,12,19),intArrayOf(-5,0,4),intArrayOf(4,7,11),intArrayOf(0,9,5,12),intArrayOf(7,2,9),intArrayOf(0,0,12,12),intArrayOf(7,4,2,0,9))
     private val players = mutableMapOf<String, android.media.MediaPlayer>()
     private var ringingId = ""
@@ -282,11 +282,11 @@ private object BbmeAlerts {
     fun play(c:Context,kind:String,preview:Boolean=false,loop:Boolean=false) {
         val key=if(preview) "preview" else kind; stop(key)
         val choice=selected(c,kind)
-        if(choice==names.lastIndex || (!preview && (!permitted(c,kind) || audio(c).ringerMode!=AudioManager.RINGER_MODE_NORMAL))) return
+        if(choice==23 || (!preview && (!permitted(c,kind) || audio(c).ringerMode!=AudioManager.RINGER_MODE_NORMAL))) return
         val p=android.media.MediaPlayer()
         try {
             p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(if(kind=="call") android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE else android.media.AudioAttributes.USAGE_NOTIFICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
-            if(choice==0) p.setDataSource(c,android.media.RingtoneManager.getDefaultUri(if(kind=="call") android.media.RingtoneManager.TYPE_RINGTONE else android.media.RingtoneManager.TYPE_NOTIFICATION)) else p.setDataSource(toneFile(c,choice).absolutePath)
+            if(choice==0) p.setDataSource(c,android.media.RingtoneManager.getDefaultUri(if(kind=="call") android.media.RingtoneManager.TYPE_RINGTONE else android.media.RingtoneManager.TYPE_NOTIFICATION)) else p.setDataSource(if(choice>=24) PoselTonePack.file(c,choice-24).absolutePath else toneFile(c,choice).absolutePath)
             p.isLooping=loop; p.setOnCompletionListener { if(players[key]===it) stop(key) }; p.setOnErrorListener { player,_,_ -> if(players[key]===player) stop(key); true }; players[key]=p
             p.setOnPreparedListener { if(players[key]===it) it.start() }; p.prepareAsync()
         } catch(_:Exception){ if(players[key]===p) stop(key) else runCatching { p.release() } }
@@ -328,7 +328,7 @@ private fun AlertSoundSettings() {
         }
     }
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text("Getar saat panggilan masuk",modifier=Modifier.weight(1f)); Switch(checked=vibrate,onCheckedChange={vibrate=it;prefs.edit().putBoolean("call_vibrate",it).apply()}) }
-    Text("Nada klasik orisinal • pilih berbeda untuk panggilan, pesan dan PING.",color=Color.Gray,fontSize=12.sp)
+    Text("Nada BBMe dan Pos-El • pilih berbeda untuk panggilan, pesan dan PING.",color=Color.Gray,fontSize=12.sp)
 }
 private object BbmeNotify {
     @Volatile var visible = false
@@ -346,6 +346,11 @@ private object BbmeNotify {
         val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(c,channel) else Notification.Builder(c)
         val isCall=channel==BbmeAlerts.channel("call")
         builder.setSmallIcon(if(isCall) android.R.drawable.ic_menu_call else android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection" && !isCall).setOngoing(channel=="connection" || isCall)
+        if(channel=="connection") {
+            val dot=Bitmap.createBitmap(24,24,Bitmap.Config.ARGB_8888)
+            android.graphics.Canvas(dot).drawCircle(12f,12f,7f,android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply { color=android.graphics.Color.WHITE })
+            builder.setSmallIcon(android.graphics.drawable.Icon.createWithBitmap(dot)).setColor(android.graphics.Color.rgb(46,204,113)).setContentTitle(android.text.SpannableString("●").apply { setSpan(android.text.style.ForegroundColorSpan(android.graphics.Color.rgb(46,204,113)),0,1,0) }).setContentText(null).setShowWhen(false).setOnlyAlertOnce(true)
+        }
         if(isCall) builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_HIGH).setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
         if(Build.VERSION.SDK_INT<26 && channel!="connection" && !isCall) builder.setDefaults(Notification.DEFAULT_VIBRATE)
         return builder.build()
@@ -359,7 +364,7 @@ class BbmeNotificationService : Service() {
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         BbmeNotify.ensure(this)
-        startForeground(9001,BbmeNotify.build(this,"connection","BBMe aktif","Menunggu pesan baru"))
+        startForeground(9001,BbmeNotify.build(this,"connection","●",""))
         if(callPoll?.isActive!=true) callPoll=scope.launch {
             val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
             var lastSuccess=android.os.SystemClock.elapsedRealtime()
