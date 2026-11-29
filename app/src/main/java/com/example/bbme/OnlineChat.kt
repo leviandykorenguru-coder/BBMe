@@ -554,7 +554,7 @@ private object BbmeNotify {
                 builder.setCustomContentView(view).setCustomBigContentView(view).setStyle(Notification.DecoratedCustomViewStyle())
             } else builder.setContent(view)
         }
-        if(isCall) builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_HIGH).setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+        if(isCall) builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_MAX).setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setFullScreenIntent(pending,true).setGroup("bbme_incoming_call"); if(isCall && Build.VERSION.SDK_INT>=26) builder.setTimeoutAfter(90000L)
         if(Build.VERSION.SDK_INT<26 && channel!="connection" && !isCall) builder.setDefaults(Notification.DEFAULT_VIBRATE)
         return builder.build()
     }
@@ -874,7 +874,7 @@ private fun OnlineRoot() {
             delay(1000)
         }
     }
-    if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
+    LaunchedEffect(incoming != null || call != null) { val activity = context as? Activity; if(activity != null) { val show = incoming != null || call != null; if(Build.VERSION.SDK_INT>=27) { activity.setShowWhenLocked(show); activity.setTurnScreenOn(show) } else if(show) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON) else activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON) } }; if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
     if (me != null && incoming != null) {
         val c = incoming!!
         AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { BbmeAlerts.suppress(context,c.id); incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
@@ -1005,7 +1005,7 @@ private fun OnlineRoot() {
                         }
                         HorizontalDivider()
                         Text("NOTIFIKASI & PING", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        TextButton(onClick = { if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)) }) { Text("Aktifkan / atur notifikasi") }
+                        TextButton(onClick = { if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)) }) { Text("Aktifkan / atur notifikasi") }; if(Build.VERSION.SDK_INT>=34) TextButton(onClick = { runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_MANAGE_APP_USE_FULL_SCREEN_INTENT, Uri.parse("package:"+context.packageName))) } }) { Text("Izinkan panggilan layar penuh") }; if(Build.VERSION.SDK_INT>=26) TextButton(onClick = { runCatching { context.startActivity(Intent(android.provider.Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName).putExtra(android.provider.Settings.EXTRA_CHANNEL_ID,BbmeAlerts.channel("call"))) } }) { Text("Atur notifikasi mengambang panggilan") }
                         TextButton(onClick = { pingFrom="Tes PING"; pingEvent=-System.nanoTime() }) { Text("Tes suara dan getaran PING") }
                         AlertSoundSettings()
                         HorizontalDivider()
