@@ -244,12 +244,98 @@ private object ChatCrypto {
         publish(me); val pub=request("/encryption-key?pin="+peer,me.token).getString("pub"); require(trusted(c,me.pin,peer)==pub) { "Kunci kontak belum diverifikasi atau telah berubah" }
     }
 }
+private object BbmeAlerts {
+    val names = listOf("Bawaan HP", "Classic Beep", "Bright Bells", "Double Tap", "Quick Alert", "Sky Chime", "Silver Ring", "Soft Note", "Rise", "Pulse", "Spark", "Morning", "Triad", "Echo", "Radar", "Momentum", "Nova", "Calm", "Amber", "Orbit", "Cobalt", "Signal", "Retro Beep", "Hening")
+    private val notes = listOf(intArrayOf(0,7,12),intArrayOf(12,9,4),intArrayOf(7,7),intArrayOf(0,5,9,12),intArrayOf(2,9,14),intArrayOf(4,11,7,11),intArrayOf(0,4,7),intArrayOf(0,2,7,14),intArrayOf(5,5,12,5),intArrayOf(9,12,16),intArrayOf(0,7,4,12),intArrayOf(0,4,7,12),intArrayOf(12,7,12),intArrayOf(0,1,7,1),intArrayOf(2,7,9,14),intArrayOf(0,12,19),intArrayOf(-5,0,4),intArrayOf(4,7,11),intArrayOf(0,9,5,12),intArrayOf(7,2,9),intArrayOf(0,0,12,12),intArrayOf(7,4,2,0,9))
+    private val players = mutableMapOf<String, android.media.MediaPlayer>()
+    private var ringingId = ""
+    private var suppressedId = ""
+    private var callVibrating = false
+    fun prefs(c: Context) = c.getSharedPreferences("bbme_alert_sounds", Context.MODE_PRIVATE)
+    fun selected(c: Context, kind: String) = prefs(c).getInt("tone_" + kind, if(kind == "call") 0 else if(kind == "ping") 4 else 2).coerceIn(0,names.lastIndex)
+    fun channel(kind: String) = when(kind) { "call" -> "calls_v1"; "ping" -> "ping_tones_v1"; else -> "messages_tones_v1" }
+    private fun nm(c: Context) = c.getSystemService(NotificationManager::class.java)
+    private fun audio(c: Context) = c.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    private fun vibrator(c:Context) = if(Build.VERSION.SDK_INT>=31) c.getSystemService(VibratorManager::class.java).defaultVibrator else c.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator
+    private fun permitted(c:Context,kind:String):Boolean {
+        if(!BbmeNotify.allowed(c)) return false
+        if(Build.VERSION.SDK_INT>=26 && nm(c).getNotificationChannel(channel(kind))?.importance == NotificationManager.IMPORTANCE_NONE) return false
+        return nm(c).currentInterruptionFilter in listOf(NotificationManager.INTERRUPTION_FILTER_ALL, NotificationManager.INTERRUPTION_FILTER_UNKNOWN)
+    }
+    fun stop(key:String) { players.remove(key)?.let { runCatching { it.release() } } }
+    private fun toneFile(c:Context,index:Int):File {
+        val f=File(c.cacheDir,"bbme-tone-"+index+".wav")
+        if(f.exists() && f.length()>44) return f
+        val rate=16000; val seq=notes[index-1]; val noteSamples=rate*(125+(index%4)*30)/1000; val gap=rate/20; val count=seq.size*(noteSamples+gap)+rate/3
+        java.io.DataOutputStream(f.outputStream().buffered()).use { o ->
+            fun le16(x:Int) { o.writeByte(x and 255); o.writeByte((x ushr 8) and 255) }
+            fun le32(x:Int) { le16(x and 65535); le16(x ushr 16) }
+            o.writeBytes("RIFF"); le32(36+count*2); o.writeBytes("WAVEfmt "); le32(16); le16(1); le16(1); le32(rate); le32(rate*2); le16(2); le16(16); o.writeBytes("data"); le32(count*2)
+            for(n in seq) {
+                val freq=440.0*Math.pow(2.0,(n+(index%3)*2)/12.0)
+                for(i in 0 until noteSamples) { val phase=2.0*Math.PI*freq*i/rate; val envelope=minOf(1.0,i/(rate*0.012),(noteSamples-i)/(rate*0.04)); val sample=(kotlin.math.sin(phase)+0.24*kotlin.math.sin(phase*2.0))*envelope*8500; le16(sample.toInt()) }
+                repeat(gap){le16(0)}
+            }
+            repeat(rate/3){le16(0)}
+        }; return f
+    }
+    fun play(c:Context,kind:String,preview:Boolean=false,loop:Boolean=false) {
+        val key=if(preview) "preview" else kind; stop(key)
+        val choice=selected(c,kind)
+        if(choice==names.lastIndex || (!preview && (!permitted(c,kind) || audio(c).ringerMode!=AudioManager.RINGER_MODE_NORMAL))) return
+        val p=android.media.MediaPlayer()
+        try {
+            p.setAudioAttributes(android.media.AudioAttributes.Builder().setUsage(if(kind=="call") android.media.AudioAttributes.USAGE_NOTIFICATION_RINGTONE else android.media.AudioAttributes.USAGE_NOTIFICATION).setContentType(android.media.AudioAttributes.CONTENT_TYPE_SONIFICATION).build())
+            if(choice==0) p.setDataSource(c,android.media.RingtoneManager.getDefaultUri(if(kind=="call") android.media.RingtoneManager.TYPE_RINGTONE else android.media.RingtoneManager.TYPE_NOTIFICATION)) else p.setDataSource(toneFile(c,choice).absolutePath)
+            p.isLooping=loop; p.setOnCompletionListener { if(players[key]===it) stop(key) }; p.setOnErrorListener { player,_,_ -> if(players[key]===player) stop(key); true }; players[key]=p
+            p.setOnPreparedListener { if(players[key]===it) it.start() }; p.prepareAsync()
+        } catch(_:Exception){ if(players[key]===p) stop(key) else runCatching { p.release() } }
+    }
+    fun clearCall(c:Context) { ringingId=""; stop("call"); if(callVibrating){runCatching{vibrator(c).cancel()};callVibrating=false}; nm(c).cancel(9002) }
+    fun suppress(c:Context,id:String) { if(id.isNotBlank()) { suppressedId=id; clearCall(c) } }
+    fun observeCall(c:Context,item:JSONObject?) {
+        if(item==null) { clearCall(c); suppressedId=""; return }
+        val id=item.getString("id")
+        if(id==suppressedId || !permitted(c,"call")) { clearCall(c); return }
+        if(id==ringingId) return
+        clearCall(c); ringingId=id
+        val label=if(item.optString("mode")=="video") "Panggilan video masuk" else "Panggilan suara masuk"
+        nm(c).notify(9002,BbmeNotify.build(c,channel("call"),label,item.optString("name","BBMe")+" • Ketuk untuk membuka"))
+        play(c,"call",loop=true)
+        if(prefs(c).getBoolean("call_vibrate",true) && audio(c).ringerMode!=AudioManager.RINGER_MODE_SILENT) runCatching {
+            val pattern=longArrayOf(0,700,450,700,1600)
+            if(Build.VERSION.SDK_INT>=26) vibrator(c).vibrate(VibrationEffect.createWaveform(pattern,0)) else vibrator(c).vibrate(pattern,0)
+            callVibrating=true
+        }
+    }
+}
+@Composable
+private fun AlertSoundSettings() {
+    val c=LocalContext.current
+    val prefs=BbmeAlerts.prefs(c)
+    var vibrate by remember { mutableStateOf(prefs.getBoolean("call_vibrate",true)) }
+    DisposableEffect(Unit) { onDispose { BbmeAlerts.stop("preview") } }
+    listOf("call" to "Nada panggilan", "message" to "Nada pesan", "ping" to "Nada PING").forEach { (kind,label) ->
+        var selected by remember(kind) { mutableStateOf(BbmeAlerts.selected(c,kind)) }
+        var expanded by remember(kind) { mutableStateOf(false) }
+        Text(label,fontWeight=FontWeight.Bold)
+        Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) {
+            Box(Modifier.weight(1f)) {
+                OutlinedButton(onClick={expanded=true},modifier=Modifier.fillMaxWidth()) { Text(BbmeAlerts.names[selected]+" ▾") }
+                DropdownMenu(expanded=expanded,onDismissRequest={expanded=false}) { BbmeAlerts.names.forEachIndexed { i,title -> DropdownMenuItem(text={Text(title)},onClick={ selected=i; prefs.edit().putInt("tone_"+kind,i).apply(); expanded=false; BbmeAlerts.play(c,kind,preview=true) }) } }
+            }
+            TextButton(onClick={BbmeAlerts.play(c,kind,preview=true)}) { Text("Tes") }
+        }
+    }
+    Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text("Getar saat panggilan masuk",modifier=Modifier.weight(1f)); Switch(checked=vibrate,onCheckedChange={vibrate=it;prefs.edit().putBoolean("call_vibrate",it).apply()}) }
+    Text("Nada klasik orisinal • pilih berbeda untuk panggilan, pesan dan PING.",color=Color.Gray,fontSize=12.sp)
+}
 private object BbmeNotify {
     @Volatile var visible = false
     fun ensure(c: Context) {
         if (Build.VERSION.SDK_INT >= 26) {
             val n = c.getSystemService(NotificationManager::class.java)
-            n.createNotificationChannels(listOf(NotificationChannel("messages", "Pesan BBMe", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }, NotificationChannel("ping", "PING! Buzz", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); vibrationPattern=longArrayOf(0,180,90,180,90,280) }, NotificationChannel("connection", "Koneksi BBMe", NotificationManager.IMPORTANCE_LOW)))
+            n.createNotificationChannels(listOf(NotificationChannel(BbmeAlerts.channel("message"), "Pesan BBMe (nada pilihan)", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null,null); enableVibration(true) }, NotificationChannel(BbmeAlerts.channel("ping"), "PING! Buzz (nada pilihan)", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null,null); enableVibration(true); vibrationPattern=longArrayOf(0,180,90,180,90,280) }, NotificationChannel(BbmeAlerts.channel("call"), "Panggilan masuk BBMe", NotificationManager.IMPORTANCE_HIGH).apply { setSound(null,null); enableVibration(false) }, NotificationChannel("connection", "Koneksi BBMe", NotificationManager.IMPORTANCE_LOW)))
         }
     }
     fun allowed(c: Context) = (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabledCompat()
@@ -258,8 +344,10 @@ private object BbmeNotify {
         val intent=Intent(c,OnlineActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
         val pending=PendingIntent.getActivity(c,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
         val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(c,channel) else Notification.Builder(c)
-        builder.setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection").setOngoing(channel=="connection")
-        if(Build.VERSION.SDK_INT<26 && channel!="connection") builder.setDefaults(Notification.DEFAULT_ALL)
+        val isCall=channel==BbmeAlerts.channel("call")
+        builder.setSmallIcon(if(isCall) android.R.drawable.ic_menu_call else android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection" && !isCall).setOngoing(channel=="connection" || isCall)
+        if(isCall) builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_HIGH).setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true)
+        if(Build.VERSION.SDK_INT<26 && channel!="connection" && !isCall) builder.setDefaults(Notification.DEFAULT_VIBRATE)
         return builder.build()
     }
     fun start(c: Context) { if(allowed(c)) runCatching { val i=Intent(c,BbmeNotificationService::class.java); if(Build.VERSION.SDK_INT>=26)c.startForegroundService(i) else c.startService(i) } }
@@ -267,10 +355,24 @@ private object BbmeNotify {
 class BbmeNotificationService : Service() {
     private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
     private var poll: Job?=null
+    private var callPoll:Job?=null
     override fun onBind(intent: Intent?): IBinder? = null
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         BbmeNotify.ensure(this)
         startForeground(9001,BbmeNotify.build(this,"connection","BBMe aktif","Menunggu pesan baru"))
+        if(callPoll?.isActive!=true) callPoll=scope.launch {
+            val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
+            var lastSuccess=android.os.SystemClock.elapsedRealtime()
+            while(isActive) {
+                val token=prefs.getString("token",null)
+                if(token.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { BbmeAlerts.clearCall(this@BbmeNotificationService); break }
+                try {
+                    val calls=request("/calls",token).getJSONArray("calls")
+                    BbmeAlerts.observeCall(this@BbmeNotificationService,calls.optJSONObject(0)); lastSuccess=android.os.SystemClock.elapsedRealtime()
+                } catch(e:CancellationException){throw e} catch(_:Exception){if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
+                delay(1500)
+            }
+        }
         if(poll?.isActive!=true) poll=scope.launch {
             val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
             while(isActive) {
@@ -284,7 +386,7 @@ class BbmeNotificationService : Service() {
                         val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
                         if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L)) {
                             val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
-                            getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,if(ping) "ping" else "messages",if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body))
+                            val kind=if(ping) "ping" else "message"; getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,BbmeAlerts.channel(kind),if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body)); BbmeAlerts.play(this@BbmeNotificationService,kind)
                         }
                         cursor=maxOf(cursor,id)
                     }
@@ -296,7 +398,7 @@ class BbmeNotificationService : Service() {
         }
         return START_NOT_STICKY
     }
-    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onDestroy() { BbmeAlerts.clearCall(this); BbmeAlerts.stop("ping"); BbmeAlerts.stop("message"); scope.cancel(); super.onDestroy() }
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
 }
 class OnlineActivity : ComponentActivity() {
@@ -360,7 +462,7 @@ private fun OnlineRoot() {
     var pendingCall by remember { mutableStateOf<CallSpec?>(null) }
     val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
         val pending = pendingCall
-        if (pending != null && grants[Manifest.permission.RECORD_AUDIO] == true && (pending.mode != "video" || grants[Manifest.permission.CAMERA] == true)) { call = pending; incoming = null }
+        if (pending != null && grants[Manifest.permission.RECORD_AUDIO] == true && (pending.mode != "video" || grants[Manifest.permission.CAMERA] == true)) { BbmeAlerts.suppress(context,pending.id); call = pending; incoming = null }
         else if (pending != null) error = "Izin mikrofon/kamera diperlukan untuk panggilan."
         pendingCall = null
     }
@@ -404,8 +506,8 @@ private fun OnlineRoot() {
     }
     LaunchedEffect(pingEvent) {
         if(pingEvent == 0L) return@LaunchedEffect
-        runCatching { val v=if(Build.VERSION.SDK_INT>=31) context.getSystemService(VibratorManager::class.java).defaultVibrator else context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator; if(Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,90,180,90,280),-1)) else v.vibrate(longArrayOf(0,180,90,180,90,280),-1) }
-        launch { val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION,85) }.getOrNull(); try { tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(420); tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(400) } finally { tone?.release() } }
+        if (BbmeNotify.visible || pingEvent<0L) runCatching { val v=if(Build.VERSION.SDK_INT>=31) context.getSystemService(VibratorManager::class.java).defaultVibrator else context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator; if(Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,90,180,90,280),-1)) else v.vibrate(longArrayOf(0,180,90,180,90,280),-1) }
+        if (BbmeNotify.visible || pingEvent<0L) BbmeAlerts.play(context,"ping")
         launch { try { repeat(10) { i -> shakeX.animateTo(if(i%2==0) -12f else 12f,tween(85)) }; shakeX.animateTo(0f,tween(100)) } finally { shakeX.snapTo(0f) } }
         launch { try { repeat(10) { i -> shakeY.animateTo(if(i%2==0) 5f else -5f,tween(85)) }; shakeY.animateTo(0f,tween(100)) } finally { shakeY.snapTo(0f) } }
         delay(2600L); pingFrom = ""
@@ -459,7 +561,7 @@ private fun OnlineRoot() {
                 for (i in 0 until array.length()) {
                     val j = array.getJSONObject(i)
                     val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime"))
-                    if (messages.none { it.id == m.id }) messages.add(m)
+                    if (messages.none { it.id == m.id }) { messages.add(m); if (!initialPingSync && BbmeNotify.visible && m.recipient==me.pin && !m.body.trim().equals("PING!",true)) BbmeAlerts.play(context,"message") }
                     val other = if (m.sender == me.pin) m.recipient else m.sender
                     if (peers.none { it.pin == other }) {
                         val contact = request("/contact?pin=" + other, me.token)
@@ -496,6 +598,7 @@ private fun OnlineRoot() {
                 val available = (0 until arr.length()).map { i -> arr.getJSONObject(i) }
                 if (previous != null && available.none { it.getString("id") == previous.id }) {
                     if (pendingCall?.id == previous.id) pendingCall = null
+                    BbmeAlerts.clearCall(context)
                     android.widget.Toast.makeText(context, "Panggilan diakhiri", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 val j = available.firstOrNull { it.getString("id") == previous?.id } ?: available.firstOrNull()
@@ -507,7 +610,7 @@ private fun OnlineRoot() {
     if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
     if (me != null && incoming != null) {
         val c = incoming!!
-        AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
+        AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { BbmeAlerts.suppress(context,c.id); incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
     }
     if (me != null && migrateDialog) AlertDialog(onDismissRequest = { if (!busy) { migrateDialog = false; migrateCode = "" } }, title = { Text("Pindahkan PIN lama") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Hanya pindahkan akun milikmu sendiri. Aplikasi lama harus masih bisa mengirim pesan. PIN publik saja tidak cukup.")
@@ -637,6 +740,7 @@ private fun OnlineRoot() {
                         Text("NOTIFIKASI & PING", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         TextButton(onClick = { if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)) }) { Text("Aktifkan / atur notifikasi") }
                         TextButton(onClick = { pingFrom="Tes PING"; pingEvent=-System.nanoTime() }) { Text("Tes suara dan getaran PING") }
+                        AlertSoundSettings()
                         HorizontalDivider()
                         Text("KONEKSI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text(if (connected) "Terhubung ke server" else "Offline")
