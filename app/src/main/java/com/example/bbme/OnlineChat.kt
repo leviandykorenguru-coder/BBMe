@@ -6,6 +6,26 @@ import android.app.Activity
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.graphics.BitmapFactory
+import android.graphics.Bitmap
+import android.graphics.ImageDecoder
+import android.os.Build
+import android.os.Vibrator
+import android.os.VibrationEffect
+import android.media.ToneGenerator
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.tween
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.geometry.CornerRadius
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import android.media.MediaMetadataRetriever
 import android.media.AudioManager
 import android.widget.VideoView
@@ -64,11 +84,41 @@ private val ClassicNavy = Color(0xFF172C45)
 private val ClassicPaper = Color(0xFFF5F8FC)
 private val ClassicGradient = Brush.horizontalGradient(listOf(Color(0xFF147DB4), Color(0xFF224E9B)))
 @Composable
-private fun ClassicAvatar(name: String, size: Int = 44) {
+private fun ClassicAvatar(name: String, size: Int = 44, photo: ImageBitmap? = null) {
     Box(Modifier.size(size.dp).background(Color(0xFFDCEAF5), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-        Text(name.take(2).uppercase(), color = ClassicBlue, fontWeight = FontWeight.Bold, fontSize = (size / 3).sp)
+        if (photo != null) Image(photo, contentDescription = "Foto profil " + name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+        else Text(name.take(2).uppercase(), color = ClassicBlue, fontWeight = FontWeight.Bold, fontSize = (size / 3).sp)
     }
 }
+@Composable
+private fun CallGlyph(video: Boolean) {
+    Canvas(Modifier.size(25.dp)) {
+        val u = size.width / 24f
+        if (video) {
+            drawRoundRect(Color.White, Offset(2*u,5*u), Size(13*u,14*u), CornerRadius(2.5f*u), style = Stroke(2*u))
+            val p = Path().apply { moveTo(15*u,9*u); lineTo(22*u,5*u); lineTo(22*u,19*u); lineTo(15*u,15*u); close() }
+            drawPath(p, Color.White, style = Stroke(2*u))
+        } else {
+            val p = Path().apply { moveTo(6*u,3*u); cubicTo(4*u,2*u,2*u,4*u,3*u,8*u); cubicTo(5*u,15*u,10*u,20*u,17*u,22*u); cubicTo(20*u,23*u,22*u,20*u,21*u,18*u); lineTo(17*u,14*u); quadraticBezierTo(16*u,13*u,14*u,16*u); cubicTo(10*u,14*u,8*u,11*u,8*u,10*u); lineTo(10*u,7*u); close() }
+            drawPath(p, Color.White)
+        }
+    }
+}
+private fun profilePhoto(context: Context, uri: Uri): String {
+    val bitmap = if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
+        val ratio = minOf(1f, 720f / maxOf(info.size.width, info.size.height)); decoder.setTargetSize(maxOf(1,(info.size.width*ratio).toInt()),maxOf(1,(info.size.height*ratio).toInt())); decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+    } else {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,bounds) }
+        var sample = 1; while (maxOf(bounds.outWidth,bounds.outHeight)/sample > 1440) sample *= 2
+        context.contentResolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it,null,BitmapFactory.Options().apply { inSampleSize = sample }) } ?: error("Foto tidak dapat dibaca")
+    }
+    val ratio = minOf(1f, 720f / maxOf(bitmap.width,bitmap.height)); val scaled = Bitmap.createScaledBitmap(bitmap,maxOf(1,(bitmap.width*ratio).toInt()),maxOf(1,(bitmap.height*ratio).toInt()),true)
+    val out = java.io.ByteArrayOutputStream(); var quality = 92
+    do { out.reset(); scaled.compress(Bitmap.CompressFormat.JPEG,quality,out); quality -= 8 } while(out.size()>370000 && quality>=28)
+    require(out.size()<=370000) { "Foto tidak dapat diproses" }; return Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
+}
+private fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) null else runCatching { val bytes=Base64.decode(value,Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap() }.getOrNull()
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 private data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String)
@@ -80,7 +130,7 @@ private suspend fun request(path: String, token: String = "", payload: JSONObjec
     val c = URL(API + path).openConnection() as HttpsURLConnection
     try {
         c.connectTimeout = 12000
-        c.readTimeout = 12000
+        c.readTimeout = if (path.startsWith("/stories") || path.startsWith("/avatar")) 60000 else 12000
         c.instanceFollowRedirects = false
         c.setRequestProperty("Accept", "application/json")
         if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
@@ -176,8 +226,40 @@ private fun OnlineRoot() {
     }
     val scope = rememberCoroutineScope()
     val me = account
+    val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
+    val avatarTimes = remember { mutableMapOf<String, Long>() }
+    var photoBusy by remember { mutableStateOf(false) }
+    var photoPreview by remember { mutableStateOf(false) }
+    var pingFrom by remember { mutableStateOf("") }
+    var pingEvent by remember { mutableStateOf(0L) }
+    val shakeX = remember { Animatable(0f) }; val shakeY = remember { Animatable(0f) }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val owner = account
+        if(uri != null && owner != null) scope.launch {
+            photoBusy = true; error = ""
+            try { val media = withContext(Dispatchers.IO) { profilePhoto(context,uri) }; val result = request("/avatar",owner.token,JSONObject().put("media",media)); val photo = withContext(Dispatchers.IO) { decodeAvatar(media) }; if(account?.pin == owner.pin && photo != null) { avatarPhotos[owner.pin] = photo; avatarTimes[owner.pin] = result.getLong("updated") } }
+            catch(e: CancellationException) { throw e } catch(e: Exception) { error = e.message ?: "Gagal menyimpan foto profil" } finally { photoBusy = false }
+        }
+    }
+    LaunchedEffect(me?.token, peers.map { it.pin }) {
+        if(me == null) return@LaunchedEffect
+        while(true) {
+            for(pin in (listOf(me.pin) + peers.map { it.pin }).distinct()) {
+                try { val since = avatarTimes[pin] ?: -1L; val row=request("/avatar?pin="+pin+"&since="+since,me.token); if(!row.optBoolean("unchanged")) { val photo=withContext(Dispatchers.IO) { decodeAvatar(row.optString("media")) }; if(photo==null) avatarPhotos.remove(pin) else avatarPhotos[pin]=photo; avatarTimes[pin]=row.getLong("updated") } } catch(e: CancellationException) { throw e } catch(_: Exception) {}
+            }
+            delay(30000L)
+        }
+    }
+    LaunchedEffect(pingEvent) {
+        if(pingEvent == 0L) return@LaunchedEffect
+        runCatching { val v=context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator; if(Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,90,180,90,280),-1)) else v.vibrate(longArrayOf(0,180,90,180,90,280),-1) }
+        launch { val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION,85) }.getOrNull(); try { tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(420); tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(400) } finally { tone?.release() } }
+        launch { try { repeat(10) { i -> shakeX.animateTo(if(i%2==0) -12f else 12f,tween(85)) }; shakeX.animateTo(0f,tween(100)) } finally { shakeX.snapTo(0f) } }
+        launch { try { repeat(10) { i -> shakeY.animateTo(if(i%2==0) 5f else -5f,tween(85)) }; shakeY.animateTo(0f,tween(100)) } finally { shakeY.snapTo(0f) } }
+        delay(2600L); pingFrom = ""
+    }
     fun clearAccountState() {
-        peers.clear(); messages.clear(); receipts.clear(); delivered.clear(); read.clear()
+        peers.clear(); messages.clear(); receipts.clear(); delivered.clear(); read.clear(); avatarPhotos.clear(); avatarTimes.clear(); pingFrom = ""; pingEvent = 0L
         pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; incoming = null; call = null; pendingCall = null; options = null; draft = ""; search = ""; tab = 0; connected = false; broadcastTargets = emptySet(); broadcastText = ""; broadcastResult = ""; emojiOpen = false
     }
     fun acceptAccount(j: JSONObject) {
@@ -224,6 +306,10 @@ private fun OnlineRoot() {
                     if (peers.none { it.pin == other }) {
                         val contact = request("/contact?pin=" + other, me.token)
                         addPeer(Peer(other, contact.getString("name")))
+                    }
+                    if(m.recipient == me.pin && m.body == "PING!" && m.id > prefs.getLong("ping_seen_" + me.pin,0L)) {
+                        prefs.edit().putLong("ping_seen_" + me.pin,m.id).apply()
+                        if(System.currentTimeMillis() - j.optLong("sent",0L) in 0L..600000L) { pingFrom = peers.firstOrNull { it.pin == m.sender }?.name ?: m.sender; pingEvent = m.id }
                     }
                     cursor = maxOf(cursor, m.id)
                 }
@@ -278,16 +364,17 @@ private fun OnlineRoot() {
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
     } }, confirmButton = { TextButton(enabled = !busy && validCredentials() && password == confirmPassword, onClick = { busy = true; error = ""; scope.launch { try { val j = request("/credentials", me.token, JSONObject().put("username", username.trim().lowercase()).put("password", password)); linkedUsername = j.getString("username"); prefs.edit().putString("username", linkedUsername).apply(); recoveryShown = j.getString("recovery"); linkDialog = false; clearSecrets(); syncContacts(me.token) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengaitkan akun" } finally { busy = false } } }) { Text("Simpan akun") } }, dismissButton = { TextButton(enabled = !busy, onClick = { linkDialog = false; clearSecrets() }) { Text("Batal") } })
     Surface(Modifier.fillMaxSize(), color = ClassicPaper) {
-        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
+        Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().graphicsLayer { translationX = shakeX.value.dp.toPx(); translationY = shakeY.value.dp.toPx() }) {
             Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
                 if (active != null) Text("‹  ", color = Color.White, modifier = Modifier.clickable { active = null; draft = "" })
-                if (me != null) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name) }; Spacer(Modifier.width(10.dp)) }
+                if (me != null) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
                 Column(Modifier.weight(1f)) {
                     Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(if (me == null) "Registrasi PIN" else if (connected) "Terhubung ke server" else "Menghubungkan / offline", color = Color.White)
                 }
-                active?.let { p -> TextButton(onClick = { startCall(CallSpec(p.pin, p.name, "audio")) }) { Text("☎", color = Color.White, fontSize = 22.sp) }; TextButton(onClick = { startCall(CallSpec(p.pin, p.name, "video")) }) { Text("▣", color = Color.White, fontSize = 22.sp) } }
+                active?.let { p -> IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"audio")) }, modifier = Modifier.semantics { contentDescription = "Panggilan suara" }) { CallGlyph(false) }; IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"video")) }, modifier = Modifier.semantics { contentDescription = "Panggilan video" }) { CallGlyph(true) } }
             }
+            if(pingFrom.isNotBlank()) Row(Modifier.fillMaxWidth().background(Color(0xFFD32F2F)).padding(14.dp),verticalAlignment=Alignment.CenterVertically) { Text("PING!  •  " + pingFrom, color=Color.White,fontWeight=FontWeight.Bold,fontSize=18.sp) }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
             if (me == null) {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -336,7 +423,7 @@ private fun OnlineRoot() {
                             items(candidates, key = { it.pin }) { p ->
                                 val last = messages.filter { it.sender == p.pin || it.recipient == p.pin }.maxByOrNull { it.id }
                                 Row(Modifier.fillMaxWidth().clickable { showChat(p) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    Box(Modifier.size(50.dp).background(Color(0xFFE0EDF7), CircleShape), contentAlignment = Alignment.Center) { Text(p.name.take(1).uppercase(), color = Color(0xFF1675C1), fontSize = 22.sp, fontWeight = FontWeight.Bold) }
+                                    ClassicAvatar(p.name, 50, avatarPhotos[p.pin])
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text((if (p.pin in pinned) "📌 " else "") + p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -390,7 +477,9 @@ private fun OnlineRoot() {
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun", color = Color.Red) }
                     }
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Box(Modifier.size(80.dp).background(Color(0xFFE0EDF7), CircleShape), contentAlignment = Alignment.Center) { Text(me.name.take(1).uppercase(), color = Color(0xFF1675C1), fontSize = 32.sp) }
+                        Box(Modifier.clickable { if(avatarPhotos[me.pin]!=null) photoPreview=true else if(!photoBusy) picker.launch("image/*") }) { ClassicAvatar(me.name,100,avatarPhotos[me.pin]) }
+                        Row { TextButton(enabled = !photoBusy, onClick = { picker.launch("image/*") }) { Text(if(photoBusy) "Mengunggah..." else "Ganti foto profil") }; if(avatarPhotos[me.pin]!=null) TextButton(enabled=!photoBusy,onClick={ photoBusy=true; scope.launch { try { val j=request("/avatar",me.token,JSONObject().put("media","")); avatarPhotos.remove(me.pin); avatarTimes[me.pin]=j.getLong("updated") } catch(e: CancellationException){throw e} catch(e:Exception){error=e.message ?: "Gagal menghapus foto"} finally {photoBusy=false} } }) { Text("Hapus") } }
+                        if(photoPreview) AlertDialog(onDismissRequest={photoPreview=false},title={Text("Foto profil")},text={avatarPhotos[me.pin]?.let { Image(it,contentDescription="Foto profil",modifier=Modifier.fillMaxWidth(),contentScale=ContentScale.Fit) }},confirmButton={TextButton(onClick={photoPreview=false}){Text("Tutup")}})
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("PIN BBMe", color = Color.Gray)
                         Text(me.pin, style = MaterialTheme.typography.headlineMedium, color = ClassicBlue, fontWeight = FontWeight.Bold)
@@ -403,7 +492,7 @@ private fun OnlineRoot() {
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
                         Text("BBMe Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
-                        Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup dan foto profil online belum tersedia.", color = Color.Gray)
+                        Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup belum tersedia.", color = Color.Gray)
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(ClassicNavy), verticalAlignment = Alignment.CenterVertically) {
@@ -461,7 +550,7 @@ private fun OnlineRoot() {
                 }, confirmButton = { TextButton(onClick = { options = null }) { Text("Tutup") } }) }
             } else {
                 val p = active!!
-                if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = { TextButton(onClick = { peerCard = false }) { Text("Tutup") } })
+                if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88, avatarPhotos[p.pin]); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = { TextButton(onClick = { peerCard = false }) { Text("Tutup") } })
                 val thread = messages.filter { (it.sender == me.pin && it.recipient == p.pin) || (it.sender == p.pin && it.recipient == me.pin) }.sortedBy { it.id }
                 val listState = rememberLazyListState()
                 LaunchedEffect(thread.size, p.pin) { if (thread.isNotEmpty()) listState.scrollToItem(thread.lastIndex) }
@@ -491,7 +580,7 @@ private fun OnlineRoot() {
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(ClassicNavy).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { sendOnline(p.pin, "PING!") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "PING gagal" } finally { busy = false } } }) { Text("PING!", color = Color(0xFFFFC4A7)) }
+                    TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { sendOnline(p.pin, "PING!") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "PING gagal" } finally { busy = false } } }) { Text("PING!", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.background(Color(0xFFD32F2F),RoundedCornerShape(8.dp)).padding(horizontal=9.dp,vertical=5.dp)) }
                     TextButton(onClick = { emojiOpen = !emojiOpen }) { Text("😀 Emoji", color = Color.White) }
                     TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)) }) { Text("Salin PIN", color = Color.White) }
                 }
@@ -547,7 +636,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
                     }
                     val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
                         val out = java.io.ByteArrayOutputStream(); val buff = ByteArray(8192)
-                        while (true) { val n = input.read(buff); if (n < 0) break; require(out.size() + n <= 675000) { "Media maksimal 675 KB pada beta ini." }; out.write(buff, 0, n) }
+                        while (true) { val n = input.read(buff); if (n < 0) break; require(out.size() + n <= 8388608) { "Media maksimal 8 MB." }; out.write(buff, 0, n) }
                         out.toByteArray()
                     } ?: throw IllegalStateException("File tidak dapat dibaca")
                     Pair(type, Base64.encodeToString(bytes, Base64.NO_WRAP))
@@ -559,7 +648,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(10000) } }
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Story • 24 jam", style = MaterialTheme.typography.titleLarge)
-        Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 675 KB.", color = Color.Gray, fontSize = 12.sp)
+        Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
         OutlinedTextField(caption, { caption = it.take(500) }, label = { Text("Tulis story") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !busy, onClick = { picker.launch("*/*") }) { Text(if (media.isEmpty()) "+ Foto / Video" else "Media dipilih") }
@@ -581,7 +670,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
             Text(item.body)
             if (item.mime.isNotEmpty() && selectedData.isEmpty()) Text("Memuat media…")
             if (selectedData.isNotEmpty() && item.mime.startsWith("image")) {
-                val image = remember(selectedData) { runCatching { val bytes = Base64.decode(selectedData, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+                val image = remember(selectedData) { runCatching { val bytes = Base64.decode(selectedData, Base64.DEFAULT); BitmapFactory.Options().let { opts -> opts.inJustDecodeBounds=true; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts); var sample=1; while(maxOf(opts.outWidth,opts.outHeight)/sample>1600) sample*=2; opts.inJustDecodeBounds=false; opts.inSampleSize=sample; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.asImageBitmap() } }.getOrNull() }
                 image?.let { Image(it, contentDescription = "Foto story", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) }
             }
             if (selectedData.isNotEmpty() && item.mime == "video/mp4") {
