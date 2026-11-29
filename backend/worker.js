@@ -16,6 +16,7 @@ export class Messenger {
   constructor(ctx) {
     this.storage=ctx.storage;
     this.sql=ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS auth_limits(key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS contacts(owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer))');
@@ -82,6 +83,39 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if(url.pathname==='/migration'&&req.method==='POST'){
+        const oldPin=String(p.oldPin||'').trim().toUpperCase(), now=Date.now();
+        if(!/^[0-9A-F]{12}$/.test(oldPin)||oldPin===me.pin)return reply({error:'PIN lama tidak valid'},400);
+        const old=this.sql.exec('SELECT name FROM users WHERE pin=?',oldPin).toArray()[0];
+        const creds=this.sql.exec('SELECT username FROM credentials WHERE pin=?',me.pin).toArray()[0];
+        if(!old||!creds||this.sql.exec('SELECT pin FROM credentials WHERE pin=?',oldPin).toArray().length)return reply({error:'PIN lama tidak tersedia untuk migrasi. Jika sudah punya username, masuk langsung.'},409);
+        if(p.action==='start'){
+          const existing=this.sql.exec('SELECT created FROM migration_challenges WHERE new_pin=?',me.pin).toArray()[0];
+          if(existing&&now-existing.created<30000)return reply({error:'Tunggu 30 detik sebelum membuat kode baru'},429);
+          const code='MIGRASI BBMe '+randomHex(16).toUpperCase(), hash=await digest(code);
+          this.sql.exec('DELETE FROM migration_challenges WHERE created<?',now-600000);
+          this.sql.exec('INSERT OR REPLACE INTO migration_challenges VALUES (?,?,?,?)',me.pin,oldPin,hash,now);
+          return reply({code,recipient:me.pin});
+        }
+        if(p.action==='finish'){
+          const code=String(p.code||'').trim(); if(!/^MIGRASI BBMe [A-F0-9]{32}$/.test(code))return reply({error:'Kode tidak valid'},400);
+          const hash=await digest(code), freshToken=crypto.randomUUID()+crypto.randomUUID(), tokenHash=await digest(freshToken), retiredHash=await digest(crypto.randomUUID()+crypto.randomUUID()), currentHash=await digest(token);
+          const result=this.storage.transactionSync(()=>{
+            const ch=this.sql.exec('SELECT * FROM migration_challenges WHERE new_pin=? AND old_pin=?',me.pin,oldPin).toArray()[0];
+            if(!ch||ch.created<now-600000||!same(ch.code_hash,hash))return false;
+            if(!this.sql.exec('SELECT id FROM messages WHERE sender=? AND recipient=? AND body=? AND sent>=? LIMIT 1',oldPin,me.pin,code,ch.created).toArray().length)return false;
+            if(!this.sql.exec('SELECT pin FROM users WHERE pin=? AND token=?',me.pin,currentHash).toArray().length)return false;
+            if(this.sql.exec('SELECT pin FROM credentials WHERE pin=?',oldPin).toArray().length||!this.sql.exec('SELECT pin FROM credentials WHERE pin=?',me.pin).toArray().length)return false;
+            this.sql.exec('UPDATE credentials SET pin=? WHERE pin=?',oldPin,me.pin);
+            this.sql.exec('UPDATE users SET token=? WHERE pin=?',tokenHash,oldPin);
+            this.sql.exec('UPDATE users SET token=? WHERE pin=?',retiredHash,me.pin);
+            this.sql.exec('DELETE FROM migration_challenges WHERE new_pin=?',me.pin);
+            return true;
+          });
+          return result?reply({pin:oldPin,name:old.name,username:creds.username,token:freshToken}):reply({error:'Kode belum dikirim dari PIN lama, kedaluwarsa, atau sudah digunakan'},409);
+        }
+        return reply({error:'Invalid migration action'},400);
+      }
       if(url.pathname==='/credentials'){
         const existing=this.sql.exec('SELECT username FROM credentials WHERE pin=?',me.pin).toArray()[0];
         if(req.method==='GET')return reply({username:existing?.username||''});
