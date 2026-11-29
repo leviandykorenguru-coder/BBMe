@@ -1,6 +1,25 @@
 package com.example.bbme
 
 import android.os.Bundle
+import android.Manifest
+import android.app.Activity
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.graphics.BitmapFactory
+import android.media.MediaMetadataRetriever
+import android.widget.VideoView
+import android.webkit.WebView
+import android.webkit.WebViewClient
+import android.webkit.WebChromeClient
+import android.webkit.PermissionRequest
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.Image
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.viewinterop.AndroidView
+import org.json.JSONArray
+import android.util.Base64
+import java.io.File
 import android.content.Context
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
@@ -31,6 +50,8 @@ import javax.net.ssl.HttpsURLConnection
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 private data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String)
+private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
+private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
 private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String)
 
 private suspend fun request(path: String, token: String = "", payload: JSONObject? = null): JSONObject = withContext(Dispatchers.IO) {
@@ -84,6 +105,22 @@ private fun OnlineRoot() {
     fun showChat(peer: Peer) { hidden = hidden - peer.pin; prefs.edit().putStringSet("hidden", hidden).apply(); active = peer; draft = ""; error = "" }
     val peers = remember { mutableStateListOf<Peer>().apply { prefs.getStringSet("peers", emptySet()).orEmpty().forEach { line -> val parts = line.split("|", limit=2); if (parts.size == 2) add(Peer(parts[0], parts[1])) } } }
     val messages = remember { mutableStateListOf<OnlineMessage>() }
+    val receipts = remember { mutableStateMapOf<Long, Int>() }
+    val delivered = remember { mutableSetOf<Long>() }
+    val read = remember { mutableSetOf<Long>() }
+    var call by remember { mutableStateOf<CallSpec?>(null) }
+    var incoming by remember { mutableStateOf<CallSpec?>(null) }
+    var pendingCall by remember { mutableStateOf<CallSpec?>(null) }
+    val permissionLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { grants ->
+        val pending = pendingCall
+        if (pending != null && grants[Manifest.permission.RECORD_AUDIO] == true && (pending.mode != "video" || grants[Manifest.permission.CAMERA] == true)) { call = pending; incoming = null }
+        else error = "Izin mikrofon/kamera diperlukan untuk panggilan."
+        pendingCall = null
+    }
+    fun startCall(spec: CallSpec) {
+        pendingCall = spec
+        permissionLauncher.launch(if (spec.mode == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA) else arrayOf(Manifest.permission.RECORD_AUDIO))
+    }
     val scope = rememberCoroutineScope()
     val me = account
     fun addPeer(peer: Peer) {
@@ -110,9 +147,34 @@ private fun OnlineRoot() {
                     cursor = maxOf(cursor, m.id)
                 }
                 connected = true
+                val pendingDelivery = messages.filter { it.recipient == me.pin && it.id !in delivered }.take(100).map { it.id }
+                if (pendingDelivery.isNotEmpty()) {
+                    request("/receipts", me.token, JSONObject().put("kind", "delivered").put("ids", JSONArray(pendingDelivery)))
+                    delivered.addAll(pendingDelivery)
+                }
+                val outgoing = messages.filter { it.sender == me.pin && receipts[it.id] != 2 }.map { it.id }
+                for (batch in outgoing.chunked(100)) {
+                    val rs = request("/receipts?ids=" + batch.joinToString(","), me.token).getJSONArray("receipts")
+                    for (i in 0 until rs.length()) { val item = rs.getJSONObject(i); receipts[item.getLong("id")] = if (item.getLong("read_at") > 0) 2 else 1 }
+                }
                 delay(if (array.length() == 100) 100L else 2500L)
             } catch (e: CancellationException) { throw e } catch (e: Exception) { connected = false; delay(5000) }
         }
+    }
+    LaunchedEffect(me?.token, call) {
+        if (me == null || call != null) return@LaunchedEffect
+        while (true) {
+            try {
+                val arr = request("/calls", me.token).getJSONArray("calls")
+                if (arr.length() > 0) { val j = arr.getJSONObject(0); incoming = CallSpec(j.getString("caller"), j.getString("name"), j.getString("mode"), j.getString("id")) } else incoming = null
+            } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+            delay(3000)
+        }
+    }
+    if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
+    if (me != null && incoming != null) {
+        val c = incoming!!
+        AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
     }
     Surface(Modifier.fillMaxSize(), color = Color.White) {
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
@@ -122,6 +184,7 @@ private fun OnlineRoot() {
                     Text(active?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
                     Text(if (me == null) "Registrasi PIN" else if (connected) "Terhubung ke server" else "Menghubungkan / offline", color = Color.White)
                 }
+                active?.let { p -> TextButton(onClick = { startCall(CallSpec(p.pin, p.name, "audio")) }) { Text("☎", color = Color.White, fontSize = 22.sp) }; TextButton(onClick = { startCall(CallSpec(p.pin, p.name, "video")) }) { Text("▣", color = Color.White, fontSize = 22.sp) } }
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
             if (me == null) {
@@ -186,12 +249,7 @@ private fun OnlineRoot() {
                             }
                         }
                     }
-                    2 -> Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
-                        Column(Modifier.padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text("Story", style = MaterialTheme.typography.headlineSmall)
-                            Text("Story online belum tersedia pada versi ini.", color = Color.Gray)
-                        }
-                    }
+                    2 -> OnlineStories(me.token, Modifier.weight(1f).fillMaxWidth())
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.size(80.dp).background(Color(0xFFE0EDF7), CircleShape), contentAlignment = Alignment.Center) { Text(me.name.take(1).uppercase(), color = Color(0xFF1675C1), fontSize = 32.sp) }
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -199,8 +257,8 @@ private fun OnlineRoot() {
                         Text(me.pin, style = MaterialTheme.typography.titleLarge)
                         Button(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("BBMe PIN", me.pin)) }) { Text("Salin PIN") }
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
-                        Text("BBMe 1.1 Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
-                        Text("Panggilan, grup dan foto profil online belum tersedia.", color = Color.Gray)
+                        Text("BBMe Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
+                        Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup dan foto profil online belum tersedia.", color = Color.Gray)
                     }
                 }
                 if (showAdd) AlertDialog(onDismissRequest = { showAdd = false }, title = { Text("Tambah teman") }, text = {
@@ -230,13 +288,26 @@ private fun OnlineRoot() {
                 val thread = messages.filter { (it.sender == me.pin && it.recipient == p.pin) || (it.sender == p.pin && it.recipient == me.pin) }.sortedBy { it.id }
                 val listState = rememberLazyListState()
                 LaunchedEffect(thread.size, p.pin) { if (thread.isNotEmpty()) listState.scrollToItem(thread.lastIndex) }
+                LaunchedEffect(p.pin, me.token) {
+                    while (true) {
+                        if ((context as? Activity)?.hasWindowFocus() == true) {
+                            val visible = listState.layoutInfo.visibleItemsInfo.mapNotNull { it.key as? Long }
+                            val ids = messages.filter { it.id in visible && it.sender == p.pin && it.recipient == me.pin && it.id !in read }.map { it.id }.take(100)
+                            if (ids.isNotEmpty()) try { request("/receipts", me.token, JSONObject().put("kind", "read").put("ids", JSONArray(ids))); read.addAll(ids) } catch (e: CancellationException) { throw e } catch (_: Exception) {}
+                        }
+                        delay(1000)
+                    }
+                }
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(thread, key = { it.id }) { m ->
                         val mine = m.sender == me.pin
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
                             Column(Modifier.widthIn(max = 300.dp).background(if (mine) Color(0xFFD9ECFF) else Color(0xFFF0F2F4), RoundedCornerShape(12.dp)).padding(12.dp)) {
                                 Text(m.body)
-                                if (mine) Text("✓ Tersimpan di server", fontSize = 10.sp, color = Color.Gray, modifier = Modifier.align(Alignment.End))
+                                if (mine) {
+                                    val state = receipts[m.id] ?: 0
+                                    Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
+                                }
                             }
                         }
                     }
@@ -256,3 +327,148 @@ private fun OnlineRoot() {
         }
     }
 }
+
+
+@Composable
+private fun OnlineStories(token: String, modifier: Modifier) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val stories = remember { mutableStateListOf<StoryItem>() }
+    var caption by remember { mutableStateOf("") }
+    var mime by remember { mutableStateOf("") }
+    var media by remember { mutableStateOf("") }
+    var busy by remember { mutableStateOf(false) }
+    var error by remember { mutableStateOf("") }
+    var selected by remember { mutableStateOf<StoryItem?>(null) }
+    var selectedData by remember { mutableStateOf("") }
+    suspend fun refresh() {
+        val arr = request("/stories", token).getJSONArray("stories")
+        val items = (0 until arr.length()).map { i -> val j = arr.getJSONObject(i); StoryItem(j.getLong("id"), j.getString("name"), j.getString("body"), j.getString("mime")) }
+        stories.clear(); stories.addAll(items)
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        if (uri != null) scope.launch {
+            busy = true; error = ""; mime = ""; media = ""
+            try {
+                val result = withContext(Dispatchers.IO) {
+                    val type = context.contentResolver.getType(uri).orEmpty()
+                    require(type in listOf("image/jpeg", "image/png", "image/webp", "video/mp4")) { "Pilih JPG, PNG, WebP, atau MP4." }
+                    if (type == "video/mp4") {
+                        val retriever = MediaMetadataRetriever()
+                        try { retriever.setDataSource(context, uri); require((retriever.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: Long.MAX_VALUE) <= 30000) { "Video maksimal 30 detik." } } finally { retriever.release() }
+                    }
+                    val bytes = context.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream(); val buff = ByteArray(8192)
+                        while (true) { val n = input.read(buff); if (n < 0) break; require(out.size() + n <= 675000) { "Media maksimal 675 KB pada beta ini." }; out.write(buff, 0, n) }
+                        out.toByteArray()
+                    } ?: throw IllegalStateException("File tidak dapat dibaca")
+                    Pair(type, Base64.encodeToString(bytes, Base64.NO_WRAP))
+                }
+                mime = result.first; media = result.second
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Tidak dapat membaca media" } finally { busy = false }
+        }
+    }
+    LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(10000) } }
+    Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Story • 24 jam", style = MaterialTheme.typography.titleLarge)
+        Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 675 KB.", color = Color.Gray, fontSize = 12.sp)
+        OutlinedTextField(caption, { caption = it.take(500) }, label = { Text("Tulis story") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            TextButton(enabled = !busy, onClick = { picker.launch("*/*") }) { Text(if (media.isEmpty()) "+ Foto / Video" else "Media dipilih") }
+            if (media.isNotEmpty()) TextButton(onClick = { media = ""; mime = "" }) { Text("Hapus") }
+            Spacer(Modifier.weight(1f))
+            Button(enabled = !busy && (caption.isNotBlank() || media.isNotEmpty()), onClick = { busy = true; error = ""; scope.launch { try { request("/stories", token, JSONObject().put("body", caption).put("mime", mime).put("media", media)); caption = ""; mime = ""; media = ""; refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengirim story" } finally { busy = false } } }) { Text("Bagikan") }
+        }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+        LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(stories, key = { it.id }) { item ->
+                Card(Modifier.fillMaxWidth().clickable { selected = item; selectedData = ""; if (item.mime.isNotEmpty()) scope.launch { try { val j = request("/stories?id=" + item.id, token); if (selected?.id == item.id) selectedData = j.getString("media") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Media gagal dimuat" } } }) {
+                    Column(Modifier.padding(14.dp)) { Text(item.name, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) }
+                }
+            }
+        }
+    }
+    selected?.let { item -> AlertDialog(onDismissRequest = { selected = null }, title = { Text(item.name) }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(item.body)
+            if (item.mime.isNotEmpty() && selectedData.isEmpty()) Text("Memuat media…")
+            if (selectedData.isNotEmpty() && item.mime.startsWith("image")) {
+                val image = remember(selectedData) { runCatching { val bytes = Base64.decode(selectedData, Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes, 0, bytes.size)?.asImageBitmap() }.getOrNull() }
+                image?.let { Image(it, contentDescription = "Foto story", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp)) }
+            }
+            if (selectedData.isNotEmpty() && item.mime == "video/mp4") {
+                val file = remember(selectedData) { File.createTempFile("story-", ".mp4", context.cacheDir).apply { writeBytes(Base64.decode(selectedData, Base64.DEFAULT)) } }
+                DisposableEffect(file) { onDispose { file.delete() } }
+                AndroidView(factory = { VideoView(it).apply { setVideoURI(Uri.fromFile(file)); setOnPreparedListener { player -> player.isLooping = false; start() } } }, modifier = Modifier.fillMaxWidth().height(240.dp))
+            }
+        }
+    }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Tutup") } }) }
+}
+
+private class CallBridge(private val id: java.util.concurrent.atomic.AtomicReference<String>) {
+    @android.webkit.JavascriptInterface fun setId(value: String) { if (value.matches(Regex("[a-f0-9-]{36}"))) id.set(value) }
+}
+
+@Composable
+private fun CallScreen(spec: CallSpec, token: String, onClose: () -> Unit) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val id = remember(spec) { java.util.concurrent.atomic.AtomicReference(spec.id) }
+    var closing by remember { mutableStateOf(false) }
+    val web = remember(spec) {
+        WebView(context).apply {
+            settings.javaScriptEnabled = true
+            settings.mediaPlaybackRequiresUserGesture = false
+            settings.allowFileAccess = false
+            settings.allowContentAccess = false
+            addJavascriptInterface(CallBridge(id), "BBMeNative")
+            webViewClient = object : WebViewClient() {
+                override fun shouldOverrideUrlLoading(view: WebView, request: android.webkit.WebResourceRequest): Boolean = true
+            }
+            webChromeClient = object : WebChromeClient() {
+                override fun onPermissionRequest(req: PermissionRequest) {
+                    val allowed = req.origin.scheme == "https" && req.origin.host == "bbme-api.bbme-levi.workers.dev" && req.resources.all { resource ->
+                        (resource == PermissionRequest.RESOURCE_AUDIO_CAPTURE && context.checkSelfPermission(Manifest.permission.RECORD_AUDIO) == PackageManager.PERMISSION_GRANTED) ||
+                        (resource == PermissionRequest.RESOURCE_VIDEO_CAPTURE && spec.mode == "video" && context.checkSelfPermission(Manifest.permission.CAMERA) == PackageManager.PERMISSION_GRANTED)
+                    }
+                    if (allowed) req.grant(req.resources) else req.deny()
+                }
+            }
+            val config = JSONObject().put("token", token).put("pin", spec.pin).put("mode", spec.mode).put("id", spec.id).toString()
+            loadDataWithBaseURL(API + "/", CALL_HTML.replace("__CONFIG__", config), "text/html", "UTF-8", null)
+        }
+    }
+    fun close() {
+        if (closing) return
+        closing = true
+        web.evaluateJavascript("stopMedia()", null)
+        scope.launch { try { val callId = id.get(); if (callId.isNotBlank()) request("/call", token, JSONObject().put("id", callId).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} finally { onClose() } }
+    }
+    BackHandler { close() }
+    DisposableEffect(web) { onDispose { web.stopLoading(); web.removeJavascriptInterface("BBMeNative"); web.destroy() } }
+    Column(Modifier.fillMaxSize().systemBarsPadding().background(Color(0xFF10283F))) {
+        Text(spec.name, style = MaterialTheme.typography.headlineSmall, color = Color.White, modifier = Modifier.padding(16.dp))
+        AndroidView(factory = { web }, modifier = Modifier.weight(1f).fillMaxWidth())
+        Button(onClick = { close() }, enabled = !closing, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)), modifier = Modifier.align(Alignment.CenterHorizontally).padding(16.dp)) { Text(if (closing) "Mengakhiri…" else "Akhiri panggilan") }
+    }
+}
+
+private val CALL_HTML = """
+<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1"><style>
+body{font-family:sans-serif;background:#10283f;color:white;text-align:center;margin:0;padding:12px}video{width:100%;max-height:48vh;background:#163b59;border-radius:10px}#local{width:32%;max-height:24vh;position:absolute;right:20px;top:20px}button{padding:12px;margin:5px;border:0;border-radius:24px}p{color:#d4e9f7}
+</style></head><body><video id="remote" autoplay playsinline></video><video id="local" autoplay muted playsinline></video><p id="state">Menyiapkan panggilan…</p><button id="mute" onclick="mute()">Bisukan mikrofon</button><button id="cam" onclick="camera()">Matikan kamera</button><script>
+const cfg=__CONFIG__, status=document.getElementById('state');let pc,stream,callId=cfg.id,stopped=false;const pause=ms=>new Promise(r=>setTimeout(r,ms));
+async function api(path,data){const h={Authorization:'Bearer '+cfg.token};const o={headers:h};if(data){h['Content-Type']='application/json';o.method='POST';o.body=JSON.stringify(data)}const r=await fetch(path,o);const j=await r.json();if(!r.ok)throw Error(j.error||'HTTP '+r.status);return j}
+function stopMedia(){stopped=true;if(stream)stream.getTracks().forEach(t=>t.stop());if(pc)pc.close();status.textContent='Panggilan berakhir';}
+function mute(){if(!stream)return;const t=stream.getAudioTracks()[0];if(t){t.enabled=!t.enabled;document.getElementById('mute').textContent=t.enabled?'Bisukan mikrofon':'Aktifkan mikrofon'}}
+function camera(){if(!stream)return;const t=stream.getVideoTracks()[0];if(t){t.enabled=!t.enabled;document.getElementById('cam').textContent=t.enabled?'Matikan kamera':'Aktifkan kamera'}}
+async function gather(){if(pc.iceGatheringState==='complete')return;await new Promise(resolve=>{const f=()=>{if(pc.iceGatheringState==='complete'){pc.removeEventListener('icegatheringstatechange',f);resolve()}};pc.addEventListener('icegatheringstatechange',f);setTimeout(()=>{pc.removeEventListener('icegatheringstatechange',f);resolve()},9000)})}
+async function begin(){try{
+const video=cfg.mode==='video';if(!video){document.getElementById('local').style.display='none';document.getElementById('remote').style.height='100px';document.getElementById('cam').style.display='none'}
+stream=await navigator.mediaDevices.getUserMedia({audio:true,video:video?{facingMode:'user'}:false});if(stopped){stream.getTracks().forEach(t=>t.stop());return}document.getElementById('local').srcObject=stream;
+pc=new RTCPeerConnection({iceServers:[{urls:'stun:stun.l.google.com:19302'}]});stream.getTracks().forEach(t=>pc.addTrack(t,stream));pc.ontrack=e=>{document.getElementById('remote').srcObject=e.streams[0]};pc.onconnectionstatechange=()=>{if(pc.connectionState==='connected')status.textContent='Terhubung';else if(pc.connectionState==='failed')status.textContent='Koneksi P2P gagal; coba jaringan lain';else if(pc.connectionState==='disconnected')status.textContent='Koneksi terputus'};
+if(callId){const c=await api('/call?id='+callId);if(c.state!=='ringing')throw Error('Panggilan sudah berakhir');await pc.setRemoteDescription({type:'offer',sdp:c.offer});await pc.setLocalDescription(await pc.createAnswer());await gather();if(stopped)return;await api('/call',{id:callId,action:'answer',answer:pc.localDescription.sdp});status.textContent='Menghubungkan…'}else{await pc.setLocalDescription(await pc.createOffer());await gather();if(stopped)return;const c=await api('/calls',{to:cfg.pin,mode:cfg.mode,offer:pc.localDescription.sdp});callId=c.id;BBMeNative.setId(callId);if(stopped){await api('/call',{id:callId,action:'end'});return}status.textContent='Memanggil…'}
+while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stopMedia();return}if(!cfg.id&&c.state==='accepted'&&!pc.remoteDescription){await pc.setRemoteDescription({type:'answer',sdp:c.answer});if(pc.connectionState!=='connected')status.textContent='Menghubungkan…'}await pause(1800)}
+}catch(e){const msg=e.message||String(e);stopMedia();status.textContent='Panggilan gagal: '+msg;if(callId)try{await api('/call',{id:callId,action:'end'})}catch(_){}}}
+begin();</script></body></html>
+""".trimIndent()
