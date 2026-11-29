@@ -29,6 +29,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
 import androidx.compose.foundation.layout.*
@@ -120,6 +121,16 @@ private fun OnlineRoot() {
     val prefs = remember { context.getSharedPreferences("online_account", Context.MODE_PRIVATE) }
     var account by remember { mutableStateOf(prefs.getString("token", null)?.let { Account(prefs.getString("pin", "").orEmpty(), prefs.getString("name", "").orEmpty(), it) }) }
     var name by remember { mutableStateOf("") }
+    var authMode by remember { mutableStateOf("login") }
+    var username by remember { mutableStateOf("") }
+    var password by remember { mutableStateOf("") }
+    var confirmPassword by remember { mutableStateOf("") }
+    var recovery by remember { mutableStateOf("") }
+    var recoveryShown by remember { mutableStateOf("") }
+    var linkedUsername by remember { mutableStateOf(prefs.getString("username", "").orEmpty()) }
+    var linkDialog by remember { mutableStateOf(false) }
+    fun clearSecrets() { password = ""; confirmPassword = ""; recovery = "" }
+    fun validCredentials(): Boolean = username.trim().lowercase().matches(Regex("[a-z0-9._]{3,20}")) && password.length in 10..128
     var pinEntry by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var emojiOpen by remember { mutableStateOf(false) }
@@ -162,6 +173,23 @@ private fun OnlineRoot() {
     }
     val scope = rememberCoroutineScope()
     val me = account
+    fun clearAccountState() {
+        peers.clear(); messages.clear(); receipts.clear(); delivered.clear(); read.clear()
+        pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; incoming = null; call = null; pendingCall = null; options = null; draft = ""; search = ""; tab = 0; connected = false; broadcastTargets = emptySet(); broadcastText = ""; broadcastResult = ""; emojiOpen = false
+    }
+    fun acceptAccount(j: JSONObject) {
+        val a = Account(j.getString("pin"), j.getString("name"), j.getString("token"))
+        if (prefs.getString("pin", "") != a.pin) { clearAccountState(); prefs.edit().clear().apply() }
+        linkedUsername = j.optString("username")
+        prefs.edit().putString("pin", a.pin).putString("name", a.name).putString("token", a.token).putString("username", linkedUsername).apply()
+        account = a; recoveryShown = j.optString("recovery"); clearSecrets()
+    }
+    suspend fun syncContacts(token: String) {
+        for (batch in peers.map { it.pin }.chunked(100)) request("/contacts", token, JSONObject().put("pins", JSONArray(batch)))
+        val arr = request("/contacts", token).getJSONArray("contacts")
+        for (i in 0 until arr.length()) { val j = arr.getJSONObject(i); val p = Peer(j.getString("pin"), j.getString("name")); val index = peers.indexOfFirst { it.pin == p.pin }; if (index == -1) peers.add(p) else peers[index] = p }
+        prefs.edit().putStringSet("peers", peers.map { it.pin + "|" + it.name }.toSet()).apply()
+    }
     suspend fun sendOnline(target: String, body: String) {
         val token = me?.token ?: return
         val j = request("/messages", token, JSONObject().put("to", target).put("body", body))
@@ -177,8 +205,13 @@ private fun OnlineRoot() {
     LaunchedEffect(me?.token) {
         if (me == null) return@LaunchedEffect
         var cursor = 0L
+        var syncAt = 0L
         while (true) {
             try {
+                if (System.currentTimeMillis() >= syncAt) {
+                    val j = request("/credentials", me.token); linkedUsername = j.optString("username"); prefs.edit().putString("username", linkedUsername).apply()
+                    syncContacts(me.token); syncAt = System.currentTimeMillis() + 30000L
+                }
                 val array = request("/messages?after=" + cursor, me.token).getJSONArray("messages")
                 for (i in 0 until array.length()) {
                     val j = array.getJSONObject(i)
@@ -221,6 +254,14 @@ private fun OnlineRoot() {
         val c = incoming!!
         AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
     }
+    if (recoveryShown.isNotBlank()) AlertDialog(onDismissRequest = {}, title = { Text("Simpan kode pemulihan") }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Kode ini hanya ditampilkan sekali. Simpan di tempat pribadi. Kode dapat mengganti sandi; jangan bagikan kepada teman."); Text(recoveryShown.chunked(4).joinToString("-"), color = ClassicBlue, fontWeight = FontWeight.Bold, fontSize = 18.sp) } }, confirmButton = { TextButton(onClick = { recoveryShown = "" }) { Text("Sudah saya simpan") } })
+    if (me != null && linkDialog) AlertDialog(onDismissRequest = { if (!busy) { linkDialog = false; clearSecrets() } }, title = { Text("Amankan PIN lama") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Buat akun masuk untuk PIN " + me.pin + ". Semua pesan tetap memakai PIN ini.")
+        OutlinedTextField(username, { username = it.take(20) }, label = { Text("Username") }, singleLine = true)
+        OutlinedTextField(password, { password = it.take(128) }, label = { Text("Sandi minimal 10 karakter") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+        OutlinedTextField(confirmPassword, { confirmPassword = it.take(128) }, label = { Text("Ulangi sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true)
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    } }, confirmButton = { TextButton(enabled = !busy && validCredentials() && password == confirmPassword, onClick = { busy = true; error = ""; scope.launch { try { val j = request("/credentials", me.token, JSONObject().put("username", username.trim().lowercase()).put("password", password)); linkedUsername = j.getString("username"); prefs.edit().putString("username", linkedUsername).apply(); recoveryShown = j.getString("recovery"); linkDialog = false; clearSecrets(); syncContacts(me.token) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengaitkan akun" } finally { busy = false } } }) { Text("Simpan akun") } }, dismissButton = { TextButton(enabled = !busy, onClick = { linkDialog = false; clearSecrets() }) { Text("Batal") } })
     Surface(Modifier.fillMaxSize(), color = ClassicPaper) {
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding()) {
             Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
@@ -234,24 +275,30 @@ private fun OnlineRoot() {
             }
             if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
             if (me == null) {
-                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-                    Spacer(Modifier.height(30.dp))
-                    Image(painterResource(R.drawable.bbme_logo), contentDescription = "BBMe", modifier = Modifier.size(100.dp))
-                    Text("Selamat datang di BBMe", style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
-                    Text("Buat PIN dengan nama panggilanmu. Pesan belum terenkripsi end-to-end.", color = Color.Gray, fontSize = 13.sp)
-                    OutlinedTextField(name, { name = it.take(80) }, label = { Text("Nama") }, singleLine = true, modifier = Modifier.fillMaxWidth())
-                    Button(enabled = !busy && name.isNotBlank(), onClick = {
-                        busy = true; error = ""
-                        scope.launch {
-                            try {
-                                val j = request("/register", payload = JSONObject().put("name", name.trim()))
-                                val a = Account(j.getString("pin"), j.getString("name"), j.getString("token"))
-                                prefs.edit().putString("pin", a.pin).putString("name", a.name).putString("token", a.token).apply()
-                                account = a
-                            } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Koneksi gagal" } finally { busy = false }
-                        }
-                    }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (busy) "Mendaftarkan..." else "Daftar PIN") }
-
+                Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Spacer(Modifier.height(20.dp))
+                    Image(painterResource(R.drawable.bbme_logo), contentDescription = "BBMe", modifier = Modifier.size(94.dp))
+                    Text(when(authMode) { "register" -> "Buat BBMe ID"; "recover" -> "Pulihkan akun"; else -> "Masuk BBMe" }, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
+                    Text(if (authMode == "recover") "Gunakan kode pemulihan untuk membuat sandi baru dan mendapatkan kembali PIN lama." else "Username dan sandi saja. Tidak perlu email atau nomor HP.", color = Color.Gray, fontSize = 13.sp)
+                    if (authMode == "register") OutlinedTextField(name, { name = it.take(80) }, label = { Text("Nama tampilan (opsional)") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(username, { username = it.take(20) }, label = { Text("Username") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (authMode == "recover") OutlinedTextField(recovery, { recovery = it.take(48) }, label = { Text("Kode pemulihan") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(password, { password = it.take(128) }, label = { Text(if (authMode == "recover") "Sandi baru" else "Sandi") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    if (authMode != "login") OutlinedTextField(confirmPassword, { confirmPassword = it.take(128) }, label = { Text("Ulangi sandi (minimal 10 karakter)") }, visualTransformation = PasswordVisualTransformation(), singleLine = true, modifier = Modifier.fillMaxWidth())
+                    Button(enabled = !busy && validCredentials() && (authMode == "login" || password == confirmPassword) && (authMode != "recover" || recovery.isNotBlank()), onClick = {
+                        busy = true; error = ""; val mode = authMode
+                        scope.launch { try {
+                            val user = username.trim().lowercase()
+                            val payload = JSONObject().put("username", user).put("password", password)
+                            if (mode == "register") payload.put("name", name.trim().ifEmpty { user })
+                            if (mode == "recover") payload.put("recovery", recovery)
+                            acceptAccount(request("/" + mode, payload = payload))
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Koneksi gagal" } finally { busy = false } }
+                    }, modifier = Modifier.fillMaxWidth().height(48.dp)) { Text(if (busy) "Memproses..." else when(authMode) { "register" -> "Daftar"; "recover" -> "Pulihkan PIN"; else -> "Masuk" }) }
+                    if (authMode == "login") {
+                        TextButton(enabled = !busy, onClick = { authMode = "register"; clearSecrets(); error = "" }) { Text("Belum punya akun? Daftar") }
+                        TextButton(enabled = !busy, onClick = { authMode = "recover"; clearSecrets(); error = "" }) { Text("Lupa PIN / sandi?") }
+                    } else TextButton(enabled = !busy, onClick = { authMode = "login"; clearSecrets(); error = "" }) { Text("Kembali ke masuk") }
                 }
             } else if (active == null) {
                 when (tab) {
@@ -312,6 +359,11 @@ private fun OnlineRoot() {
                     5 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Text("AKUN", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         TextButton(onClick = { tab = 3 }) { Text("Profil, status dan PIN") }
+                        if (linkedUsername.isBlank()) TextButton(enabled = !busy, onClick = { username = ""; clearSecrets(); error = ""; linkDialog = true }) { Text("Kaitkan username dan sandi ke PIN lama") }
+                        else {
+                            Text("Username: " + linkedUsername)
+                            TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { syncContacts(me.token); prefs.edit().remove("token").apply(); account = null; username = linkedUsername; linkedUsername = ""; clearSecrets(); clearAccountState(); authMode = "login" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal sinkronisasi kontak" } finally { busy = false } } }) { Text("Keluar akun") }
+                        }
                         HorizontalDivider()
                         Text("KONEKSI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text(if (connected) "Terhubung ke server" else "Offline")
@@ -326,6 +378,7 @@ private fun OnlineRoot() {
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("PIN BBMe", color = Color.Gray)
                         Text(me.pin, style = MaterialTheme.typography.headlineMedium, color = ClassicBlue, fontWeight = FontWeight.Bold)
+                        if (linkedUsername.isBlank()) TextButton(enabled = !busy, onClick = { username = ""; clearSecrets(); error = ""; linkDialog = true }) { Text("Amankan PIN: buat username dan sandi") } else Text("Username: " + linkedUsername, color = Color.Gray)
                         val qr = remember(me.pin) { qrBitmap(me.pin) }
                         if (qr != null) Image(qr, contentDescription = "Barcode PIN saya", modifier = Modifier.size(180.dp))
                         Text("Minta teman memindai barcode ini untuk menambah kamu.", color = Color.Gray)
