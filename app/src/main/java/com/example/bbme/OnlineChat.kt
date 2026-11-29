@@ -545,7 +545,7 @@ private object BbmeNotify {
             val color = if(online) android.graphics.Color.rgb(38, 204, 91) else android.graphics.Color.rgb(240, 68, 68)
             val status = if(online) "🟢" else "🔴"
             val view = android.widget.RemoteViews(c.packageName, android.R.layout.activity_list_item)
-            view.setImageViewResource(android.R.id.icon, R.drawable.bbme_logo)
+            view.setViewVisibility(android.R.id.icon, android.view.View.GONE)
             view.setTextViewText(android.R.id.text1, "●")
             view.setTextColor(android.R.id.text1, color)
             view.setTextViewTextSize(android.R.id.text1, android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
