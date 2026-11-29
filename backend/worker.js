@@ -10,7 +10,7 @@ const hashPassword = async (password,salt) => {
   return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(salt),iterations:100000},key,256));
 };
 const validUser = u => /^[a-z0-9._]{3,20}$/.test(u);
-const validPass = p => typeof p==='string' && p.length>=10 && p.length<=128;
+const validPass = p => typeof p==='string' && p.length>=6 && p.length<=128;
 const same = (a,b) => { if(a.length!==b.length)return false; let d=0; for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
 export class Messenger {
   constructor(ctx) {
@@ -73,7 +73,7 @@ export class Messenger {
         if(!name)return reply({error:'Name required'},400);
         const token=crypto.randomUUID()+crypto.randomUUID();
         const pin=crypto.randomUUID().replaceAll('-','').slice(0,12).toUpperCase();
-        if(!validUser(username)||!validPass(password))return reply({error:'Username 3–20 karakter dan sandi minimal 10 karakter diperlukan'},400);
+        if(!validUser(username)||!validPass(password))return reply({error:'Username 3–20 karakter dan sandi minimal 6 karakter diperlukan'},400);
         const salt=randomHex(16), recovery=randomHex(16).toUpperCase(), passHash=await hashPassword(password,salt), recoveryHash=await digest(recovery), tokenHash=await digest(token);
         const created=this.storage.transactionSync(()=>{if(this.sql.exec('SELECT pin FROM credentials WHERE username=?',username).toArray().length)return false;this.sql.exec('INSERT INTO users VALUES (?,?,?)',pin,name,tokenHash);this.sql.exec('INSERT INTO credentials VALUES (?,?,?,?,?)',pin,username,salt,passHash,recoveryHash);return true;});
         if(!created)return reply({error:'Username sudah dipakai'},409);
