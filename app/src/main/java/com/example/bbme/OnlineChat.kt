@@ -129,6 +129,9 @@ private fun OnlineRoot() {
     var recoveryShown by remember { mutableStateOf("") }
     var linkedUsername by remember { mutableStateOf(prefs.getString("username", "").orEmpty()) }
     var linkDialog by remember { mutableStateOf(false) }
+    var migrateDialog by remember { mutableStateOf(false) }
+    var oldPin by remember { mutableStateOf("") }
+    var migrateCode by remember { mutableStateOf("") }
     fun clearSecrets() { password = ""; confirmPassword = ""; recovery = "" }
     fun validCredentials(): Boolean = username.trim().lowercase().matches(Regex("[a-z0-9._]{3,20}")) && password.length in 10..128
     var pinEntry by remember { mutableStateOf("") }
@@ -254,6 +257,18 @@ private fun OnlineRoot() {
         val c = incoming!!
         AlertDialog(onDismissRequest = {}, title = { Text("Panggilan " + if (c.mode == "video") "video" else "suara") }, text = { Text(c.name + " memanggil Anda") }, confirmButton = { TextButton(onClick = { if (pendingCall == null) startCall(c) }) { Text("Terima") } }, dismissButton = { TextButton(onClick = { incoming = null; scope.launch { try { request("/call", me.token, JSONObject().put("id", c.id).put("action", "end")) } catch (e: CancellationException) { throw e } catch (_: Exception) {} } }) { Text("Tolak") } })
     }
+    if (me != null && migrateDialog) AlertDialog(onDismissRequest = { if (!busy) { migrateDialog = false; migrateCode = "" } }, title = { Text("Pindahkan PIN lama") }, text = { Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Text("Hanya pindahkan akun milikmu sendiri. Aplikasi lama harus masih bisa mengirim pesan. PIN publik saja tidak cukup.")
+        OutlinedTextField(oldPin, { oldPin = it.uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(12) }, label = { Text("PIN lama") }, enabled = migrateCode.isBlank(), singleLine = true)
+        if (migrateCode.isNotBlank()) {
+            Text("1. Buka BBMe lama. Tambah PIN sementara ini: " + me.pin, fontWeight = FontWeight.Bold)
+            Text("2. Kirim pesan berikut persis ke PIN sementara. Kode berlaku 10 menit dan memindahkan akses akun lama ke akun ini. Jangan kirim ke orang lain.")
+            Text(migrateCode, color = ClassicBlue, fontWeight = FontWeight.Bold)
+            TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("Kode migrasi", migrateCode)) }) { Text("Salin pesan migrasi") }
+            Text("3. Kembali ke BBMe baru, tekan Pindahkan. Aplikasi lama akan keluar akses; PIN dan pesan lama tetap di server.")
+        }
+        if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
+    } }, confirmButton = { TextButton(enabled = !busy && oldPin.length == 12 && oldPin != me.pin, onClick = { busy = true; error = ""; scope.launch { try { val data = JSONObject().put("oldPin", oldPin).put("action", if (migrateCode.isBlank()) "start" else "finish").put("code", migrateCode); val result = request("/migration", me.token, data); if (migrateCode.isBlank()) migrateCode = result.getString("code") else { migrateDialog = false; migrateCode = ""; acceptAccount(result) } } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Migrasi gagal" } finally { busy = false } } }) { Text(if (migrateCode.isBlank()) "Buat kode" else "Pindahkan") } }, dismissButton = { TextButton(enabled = !busy, onClick = { migrateDialog = false; migrateCode = ""; error = "" }) { Text("Batal") } })
     if (recoveryShown.isNotBlank()) AlertDialog(onDismissRequest = {}, title = { Text("Simpan kode pemulihan") }, text = { Column(verticalArrangement = Arrangement.spacedBy(10.dp)) { Text("Kode ini hanya ditampilkan sekali. Simpan di tempat pribadi. Kode dapat mengganti sandi; jangan bagikan kepada teman."); Text(recoveryShown.chunked(4).joinToString("-"), color = ClassicBlue, fontWeight = FontWeight.Bold, fontSize = 18.sp) } }, confirmButton = { TextButton(onClick = { recoveryShown = "" }) { Text("Sudah saya simpan") } })
     if (me != null && linkDialog) AlertDialog(onDismissRequest = { if (!busy) { linkDialog = false; clearSecrets() } }, title = { Text("Amankan PIN lama") }, text = { Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Buat akun masuk untuk PIN " + me.pin + ". Semua pesan tetap memakai PIN ini.")
@@ -362,6 +377,7 @@ private fun OnlineRoot() {
                         if (linkedUsername.isBlank()) TextButton(enabled = !busy, onClick = { username = ""; clearSecrets(); error = ""; linkDialog = true }) { Text("Kaitkan username dan sandi ke PIN lama") }
                         else {
                             Text("Username: " + linkedUsername)
+                            TextButton(enabled = !busy, onClick = { oldPin = ""; migrateCode = ""; error = ""; migrateDialog = true }) { Text("Pindahkan PIN dari BBMe lama") }
                             TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { syncContacts(me.token); prefs.edit().remove("token").apply(); account = null; username = linkedUsername; linkedUsername = ""; clearSecrets(); clearAccountState(); authMode = "login" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal sinkronisasi kontak" } finally { busy = false } } }) { Text("Keluar akun") }
                         }
                         HorizontalDivider()
@@ -378,7 +394,7 @@ private fun OnlineRoot() {
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
                         Text("PIN BBMe", color = Color.Gray)
                         Text(me.pin, style = MaterialTheme.typography.headlineMedium, color = ClassicBlue, fontWeight = FontWeight.Bold)
-                        if (linkedUsername.isBlank()) TextButton(enabled = !busy, onClick = { username = ""; clearSecrets(); error = ""; linkDialog = true }) { Text("Amankan PIN: buat username dan sandi") } else Text("Username: " + linkedUsername, color = Color.Gray)
+                        if (linkedUsername.isBlank()) TextButton(enabled = !busy, onClick = { username = ""; clearSecrets(); error = ""; linkDialog = true }) { Text("Amankan PIN: buat username dan sandi") } else { Text("Username: " + linkedUsername, color = Color.Gray); TextButton(enabled = !busy, onClick = { oldPin = ""; migrateCode = ""; error = ""; migrateDialog = true }) { Text("Pindahkan PIN dari BBMe lama") } }
                         val qr = remember(me.pin) { qrBitmap(me.pin) }
                         if (qr != null) Image(qr, contentDescription = "Barcode PIN saya", modifier = Modifier.size(180.dp))
                         Text("Minta teman memindai barcode ini untuk menambah kamu.", color = Color.Gray)
