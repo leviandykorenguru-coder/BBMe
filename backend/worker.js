@@ -22,6 +22,8 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS contacts(owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS users(pin TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS message_media(id INTEGER PRIMARY KEY, mime TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS message_media_chunks(id INTEGER NOT NULL, part INTEGER NOT NULL, media TEXT NOT NULL, PRIMARY KEY(id,part))');
     this.sql.exec('CREATE INDEX IF NOT EXISTS recipient_idx ON messages(recipient,id)');
     this.sql.exec('CREATE INDEX IF NOT EXISTS sender_idx ON messages(sender,id)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS receipts(message_id INTEGER PRIMARY KEY, delivered INTEGER NOT NULL, read_at INTEGER NOT NULL DEFAULT 0)');
@@ -38,7 +40,7 @@ export class Messenger {
       let p={};
       if(req.method==='POST'){
         const raw=await req.text();
-        if(raw.length>(url.pathname==='/stories'?11200000:url.pathname==='/avatar'?600000:120000))return reply({error:'Request too large'},413);
+        if(raw.length>((url.pathname==='/stories'||url.pathname==='/message-media')?11200000:url.pathname==='/avatar'?600000:120000))return reply({error:'Request too large'},413);
         try{p=JSON.parse(raw)}catch{return reply({error:'Invalid JSON'},400)}
         if(!p||typeof p!=='object')return reply({error:'Invalid JSON'},400);
       }
@@ -156,6 +158,8 @@ export class Messenger {
       if(url.pathname==='/account'&&req.method==='DELETE'){
         const pin=me.pin;
         this.sql.exec('DELETE FROM receipts WHERE message_id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
+        this.sql.exec('DELETE FROM message_media_chunks WHERE id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
+        this.sql.exec('DELETE FROM message_media WHERE id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
         this.sql.exec('DELETE FROM messages WHERE sender=? OR recipient=?',pin,pin);
         this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE author=?)',pin);
         this.sql.exec('DELETE FROM stories WHERE author=?',pin);
@@ -170,6 +174,20 @@ export class Messenger {
         const c=this.sql.exec('SELECT pin,name FROM users WHERE pin=?',String(url.searchParams.get('pin')||'').toUpperCase()).toArray()[0];
         return c?reply(c):reply({error:'PIN not found'},404);
       }
+      if(url.pathname==='/message-media'){
+        if(req.method==='POST'){
+          const to=String(p.to||'').toUpperCase(),mime=String(p.mime||''),media=String(p.media||'');
+          if(to===me.pin||!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!media||media.length>11184812||!/^[A-Za-z0-9+/]+={0,2}$/.test(media))return reply({error:'Media tidak valid atau melebihi 8 MB'},400);
+          if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
+          const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.startsWith('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});return reply(item,201);
+        }
+        if(req.method==='GET'){
+          const id=Number(url.searchParams.get('id')||0);
+          const row=this.sql.exec('SELECT mm.mime FROM message_media mm JOIN messages m ON m.id=mm.id WHERE mm.id=? AND (m.sender=? OR m.recipient=?)',id,me.pin,me.pin).toArray()[0];
+          if(!row)return reply({error:'Media tidak ditemukan'},404);
+          return reply({mime:row.mime,media:this.sql.exec('SELECT media FROM message_media_chunks WHERE id=? ORDER BY part',id).toArray().map(c=>c.media).join('')});
+        }
+      }
       if(url.pathname==='/messages'&&req.method==='POST'){
         const to=String(p.to||'').toUpperCase(),body=typeof p.body==='string'?p.body.trim():'';
         if(!body||body.length>4000||to===me.pin)return reply({error:'Invalid message'},400);
@@ -178,7 +196,7 @@ export class Messenger {
       }
       if(url.pathname==='/messages'&&req.method==='GET'){
         const after=Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0));
-        return reply({messages:this.sql.exec('SELECT id,sender,recipient,body,sent FROM messages WHERE id>? AND (sender=? OR recipient=?) ORDER BY id LIMIT 100',after,me.pin,me.pin).toArray()});
+        return reply({messages:this.sql.exec('SELECT m.id,m.sender,m.recipient,m.body,m.sent,COALESCE(mm.mime,'') AS mime FROM messages m LEFT JOIN message_media mm ON mm.id=m.id WHERE m.id>? AND (m.sender=? OR m.recipient=?) ORDER BY m.id LIMIT 100',after,me.pin,me.pin).toArray()});
       }
       // Only the actual recipient may acknowledge receipt or reading.
       if(url.pathname==='/receipts'&&req.method==='POST'){
