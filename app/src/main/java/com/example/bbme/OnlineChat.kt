@@ -3,6 +3,14 @@ package com.example.bbme
 import android.os.Bundle
 import android.Manifest
 import android.app.Activity
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.app.Service
+import android.content.Intent
+import android.os.IBinder
+import android.os.VibratorManager
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.graphics.BitmapFactory
@@ -124,13 +132,13 @@ private data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String)
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
-private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String)
+private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String, val mime: String = "")
 
 private suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
     val c = URL(API + path).openConnection() as HttpsURLConnection
     try {
         c.connectTimeout = 12000
-        c.readTimeout = if (path.startsWith("/stories") || path.startsWith("/avatar")) 60000 else 12000
+        c.readTimeout = if (path.startsWith("/stories") || path.startsWith("/avatar") || path.startsWith("/message-media")) 60000 else 12000
         c.instanceFollowRedirects = false
         c.setRequestProperty("Accept", "application/json")
         if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
@@ -158,9 +166,67 @@ private fun qrBitmap(text: String, size: Int = 512): ImageBitmap? {
     } catch (_: Exception) { null }
 }
 
+private object BbmeNotify {
+    @Volatile var visible = false
+    fun ensure(c: Context) {
+        if (Build.VERSION.SDK_INT >= 26) {
+            val n = c.getSystemService(NotificationManager::class.java)
+            n.createNotificationChannels(listOf(NotificationChannel("messages", "Pesan BBMe", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true) }, NotificationChannel("ping", "PING! Buzz", NotificationManager.IMPORTANCE_HIGH).apply { enableVibration(true); vibrationPattern=longArrayOf(0,180,90,180,90,280) }, NotificationChannel("connection", "Koneksi BBMe", NotificationManager.IMPORTANCE_LOW)))
+        }
+    }
+    fun allowed(c: Context) = (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabledCompat()
+    private fun NotificationManager.areNotificationsEnabledCompat() = Build.VERSION.SDK_INT < 24 || areNotificationsEnabled()
+    fun build(c: Context, channel: String, title: String, body: String): Notification {
+        val intent=Intent(c,OnlineActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
+        val pending=PendingIntent.getActivity(c,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(c,channel) else Notification.Builder(c)
+        builder.setSmallIcon(android.R.drawable.ic_dialog_email).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection").setOngoing(channel=="connection")
+        if(Build.VERSION.SDK_INT<26 && channel!="connection") builder.setDefaults(Notification.DEFAULT_ALL)
+        return builder.build()
+    }
+    fun start(c: Context) { if(allowed(c)) runCatching { val i=Intent(c,BbmeNotificationService::class.java); if(Build.VERSION.SDK_INT>=26)c.startForegroundService(i) else c.startService(i) } }
+}
+class BbmeNotificationService : Service() {
+    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
+    private var poll: Job?=null
+    override fun onBind(intent: Intent?): IBinder? = null
+    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
+        BbmeNotify.ensure(this)
+        startForeground(9001,BbmeNotify.build(this,"connection","BBMe aktif","Menunggu pesan baru"))
+        if(poll?.isActive!=true) poll=scope.launch {
+            val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
+            while(isActive) {
+                val token=prefs.getString("token",null); val pin=prefs.getString("pin",null)
+                if(token.isNullOrBlank() || pin.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { stopSelf(); break }
+                val key="notify_cursor_"+pin; var cursor=prefs.getLong(key,-1L)
+                try {
+                    val rows=request("/messages?after="+maxOf(0L,cursor),token).getJSONArray("messages")
+                    val initial=cursor<0L
+                    for(i in 0 until rows.length()) {
+                        val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
+                        if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L)) {
+                            val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
+                            getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,if(ping) "ping" else "messages",if(ping) "PING! dari "+name else name,body))
+                        }
+                        cursor=maxOf(cursor,id)
+                    }
+                    prefs.edit().putLong(key,maxOf(cursor,0L)).apply()
+                    if(rows.length()==100) { delay(100); continue }
+                } catch(e: CancellationException) { throw e } catch(_: Exception) {}
+                delay(3000)
+            }
+        }
+        return START_NOT_STICKY
+    }
+    override fun onDestroy() { scope.cancel(); super.onDestroy() }
+    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
+}
 class OnlineActivity : ComponentActivity() {
+    override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) BbmeNotify.start(this) }
+    override fun onPause() { BbmeNotify.visible=false; super.onPause() }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        BbmeNotify.ensure(this)
         setContent { MaterialTheme(colorScheme = lightColorScheme(primary = ClassicBlue, secondary = Color(0xFF237F91), background = ClassicPaper, surface = Color.White, onSurface = Color(0xFF25384B)), shapes = Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(18.dp))) { OnlineRoot() } }
     }
 }
@@ -232,6 +298,12 @@ private fun OnlineRoot() {
     var photoPreview by remember { mutableStateOf(false) }
     var pingFrom by remember { mutableStateOf("") }
     var pingEvent by remember { mutableStateOf(0L) }
+    val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if(granted) BbmeNotify.start(context) }
+    LaunchedEffect(me?.token) {
+        if(me==null) context.stopService(Intent(context,BbmeNotificationService::class.java))
+        else if(BbmeNotify.allowed(context)) BbmeNotify.start(context)
+        else if(Build.VERSION.SDK_INT>=33 && !prefs.getBoolean("notif_asked",false)) { prefs.edit().putBoolean("notif_asked",true).apply(); notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) }
+    }
     val shakeX = remember { Animatable(0f) }; val shakeY = remember { Animatable(0f) }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
         val owner = account
@@ -252,7 +324,7 @@ private fun OnlineRoot() {
     }
     LaunchedEffect(pingEvent) {
         if(pingEvent == 0L) return@LaunchedEffect
-        runCatching { val v=context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator; if(Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,90,180,90,280),-1)) else v.vibrate(longArrayOf(0,180,90,180,90,280),-1) }
+        runCatching { val v=if(Build.VERSION.SDK_INT>=31) context.getSystemService(VibratorManager::class.java).defaultVibrator else context.getSystemService(Context.VIBRATOR_SERVICE) as Vibrator; if(Build.VERSION.SDK_INT >= 26) v.vibrate(VibrationEffect.createWaveform(longArrayOf(0,180,90,180,90,280),-1)) else v.vibrate(longArrayOf(0,180,90,180,90,280),-1) }
         launch { val tone = runCatching { ToneGenerator(AudioManager.STREAM_NOTIFICATION,85) }.getOrNull(); try { tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(420); tone?.startTone(ToneGenerator.TONE_PROP_BEEP2,350); delay(400) } finally { tone?.release() } }
         launch { try { repeat(10) { i -> shakeX.animateTo(if(i%2==0) -12f else 12f,tween(85)) }; shakeX.animateTo(0f,tween(100)) } finally { shakeX.snapTo(0f) } }
         launch { try { repeat(10) { i -> shakeY.animateTo(if(i%2==0) 5f else -5f,tween(85)) }; shakeY.animateTo(0f,tween(100)) } finally { shakeY.snapTo(0f) } }
@@ -278,7 +350,7 @@ private fun OnlineRoot() {
     suspend fun sendOnline(target: String, body: String) {
         val token = me?.token ?: return
         val j = request("/messages", token, JSONObject().put("to", target).put("body", body))
-        val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"))
+        val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime"))
         if (messages.none { it.id == m.id }) messages.add(m)
     }
     fun addPeer(peer: Peer) {
@@ -290,6 +362,7 @@ private fun OnlineRoot() {
     LaunchedEffect(me?.token) {
         if (me == null) return@LaunchedEffect
         var cursor = 0L
+        var initialPingSync = true
         var syncAt = 0L
         while (true) {
             try {
@@ -300,19 +373,20 @@ private fun OnlineRoot() {
                 val array = request("/messages?after=" + cursor, me.token).getJSONArray("messages")
                 for (i in 0 until array.length()) {
                     val j = array.getJSONObject(i)
-                    val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"))
+                    val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime"))
                     if (messages.none { it.id == m.id }) messages.add(m)
                     val other = if (m.sender == me.pin) m.recipient else m.sender
                     if (peers.none { it.pin == other }) {
                         val contact = request("/contact?pin=" + other, me.token)
                         addPeer(Peer(other, contact.getString("name")))
                     }
-                    if(m.recipient == me.pin && m.body == "PING!" && m.id > prefs.getLong("ping_seen_" + me.pin,0L)) {
+                    if(m.recipient == me.pin && m.body.trim().equals("PING!",true) && m.id > prefs.getLong("ping_seen_" + me.pin,0L)) {
                         prefs.edit().putLong("ping_seen_" + me.pin,m.id).apply()
-                        if(System.currentTimeMillis() - j.optLong("sent",0L) in 0L..600000L) { pingFrom = peers.firstOrNull { it.pin == m.sender }?.name ?: m.sender; pingEvent = m.id }
+                        if(!initialPingSync || kotlin.math.abs(System.currentTimeMillis() - j.optLong("sent",0L)) <= 600000L) { pingFrom = peers.firstOrNull { it.pin == m.sender }?.name ?: m.sender; pingEvent = m.id }
                     }
                     cursor = maxOf(cursor, m.id)
                 }
+                if(array.length()<100) initialPingSync=false
                 connected = true
                 val pendingDelivery = messages.filter { it.recipient == me.pin && it.id !in delivered }.take(100).map { it.id }
                 if (pendingDelivery.isNotEmpty()) {
@@ -468,6 +542,10 @@ private fun OnlineRoot() {
                             TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { syncContacts(me.token); prefs.edit().remove("token").apply(); account = null; username = linkedUsername; linkedUsername = ""; clearSecrets(); clearAccountState(); authMode = "login" } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal sinkronisasi kontak" } finally { busy = false } } }) { Text("Keluar akun") }
                         }
                         HorizontalDivider()
+                        Text("NOTIFIKASI & PING", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                        TextButton(onClick = { if(Build.VERSION.SDK_INT>=33 && context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS)!=PackageManager.PERMISSION_GRANTED) notificationPermission.launch(Manifest.permission.POST_NOTIFICATIONS) else context.startActivity(Intent(android.provider.Settings.ACTION_APP_NOTIFICATION_SETTINGS).putExtra(android.provider.Settings.EXTRA_APP_PACKAGE,context.packageName)) }) { Text("Aktifkan / atur notifikasi") }
+                        TextButton(onClick = { pingFrom="Tes PING"; pingEvent=-System.nanoTime() }) { Text("Tes suara dan getaran PING") }
+                        HorizontalDivider()
                         Text("KONEKSI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text(if (connected) "Terhubung ke server" else "Offline")
                         Text("Panggilan membutuhkan aplikasi terbuka pada kedua perangkat.", color = Color.Gray)
@@ -551,6 +629,23 @@ private fun OnlineRoot() {
             } else {
                 val p = active!!
                 if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88, avatarPhotos[p.pin]); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = { TextButton(onClick = { peerCard = false }) { Text("Tutup") } })
+                var selectedMessage by remember(p.pin) { mutableStateOf<OnlineMessage?>(null) }
+                var mediaBusy by remember(p.pin) { mutableStateOf(false) }
+                val attachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+                    if(uri!=null) scope.launch {
+                        mediaBusy=true; error=""
+                        try {
+                            val payload=withContext(Dispatchers.IO) {
+                                val mime=context.contentResolver.getType(uri).orEmpty()
+                                require(mime in listOf("image/jpeg","image/png","image/webp","video/mp4")) { "Pilih JPG, PNG, WebP atau MP4" }
+                                val data=context.contentResolver.openInputStream(uri)?.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192); while(true) { val n=input.read(buffer); if(n<0) break; require(out.size()+n<=8388608) { "Media maksimal 8 MB" }; out.write(buffer,0,n) }; out.toByteArray() } ?: error("File gagal dibaca")
+                                JSONObject().put("to",p.pin).put("mime",mime).put("media",Base64.encodeToString(data,Base64.NO_WRAP))
+                            }
+                            val j=request("/message-media",me.token,payload); val m=OnlineMessage(j.getLong("id"),j.getString("sender"),j.getString("recipient"),j.getString("body"),j.getString("mime")); if(messages.none { it.id==m.id }) messages.add(m)
+                        } catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message ?: "Lampiran gagal terkirim" } finally { mediaBusy=false }
+                    }
+                }
+                selectedMessage?.let { item -> ChatMediaDialog(item,me.token) { selectedMessage=null } }
                 val thread = messages.filter { (it.sender == me.pin && it.recipient == p.pin) || (it.sender == p.pin && it.recipient == me.pin) }.sortedBy { it.id }
                 val listState = rememberLazyListState()
                 LaunchedEffect(thread.size, p.pin) { if (thread.isNotEmpty()) listState.scrollToItem(thread.lastIndex) }
@@ -570,7 +665,7 @@ private fun OnlineRoot() {
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
                             Column(Modifier.widthIn(max = 300.dp).background(if (mine) Color(0xFFCBE9F8) else Color.White, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (mine) 14.dp else 3.dp, bottomEnd = if (mine) 3.dp else 14.dp)).padding(12.dp)) {
                                 Text(if (mine) me.name else p.name, fontSize = 11.sp, color = ClassicBlue, fontWeight = FontWeight.Bold)
-                                if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else Text(m.body)
+                                if(m.mime.isNotBlank()) TextButton(onClick={selectedMessage=m}) { Text(if(m.mime.startsWith("image/")) "📷 Lihat foto" else "▶ Putar video") } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else Text(m.body)
                                 if (mine) {
                                     val state = receipts[m.id] ?: 0
                                     Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
@@ -582,7 +677,7 @@ private fun OnlineRoot() {
                 Row(Modifier.fillMaxWidth().background(ClassicNavy).padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                     TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { sendOnline(p.pin, "PING!") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "PING gagal" } finally { busy = false } } }) { Text("PING!", color = Color.White, fontWeight = FontWeight.Bold, modifier = Modifier.background(Color(0xFFD32F2F),RoundedCornerShape(8.dp)).padding(horizontal=9.dp,vertical=5.dp)) }
                     TextButton(onClick = { emojiOpen = !emojiOpen }) { Text("😀 Emoji", color = Color.White) }
-                    TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)) }) { Text("Salin PIN", color = Color.White) }
+                    TextButton(enabled=!mediaBusy,onClick={attachment.launch("*/*")}) { Text(if(mediaBusy) "Mengirim…" else "📎 Lampirkan",color=Color.White) }
                 }
                 if (emojiOpen) Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
                     listOf("😀", "😂", "😍", "😎", "😢", "😡", "👍", "🙏", "❤️", "🎉", "🔥", "🤔").chunked(6).forEach { row ->
@@ -595,7 +690,7 @@ private fun OnlineRoot() {
                     Button(enabled = !busy && draft.isNotBlank(), onClick = {
                         val body = draft.trim(); busy = true; error = ""
                         scope.launch {
-                            try { val j = request("/messages", me.token, JSONObject().put("to", p.pin).put("body", body)); val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body")); if (messages.none { it.id == m.id }) messages.add(m); if (active?.pin == p.pin && draft.trim() == body) draft = "" }
+                            try { val j = request("/messages", me.token, JSONObject().put("to", p.pin).put("body", body)); val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime")); if (messages.none { it.id == m.id }) messages.add(m); if (active?.pin == p.pin && draft.trim() == body) draft = "" }
                             catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Pesan belum terkirim" } finally { busy = false }
                         }
                     }) { Text("Kirim") }
@@ -776,3 +871,22 @@ while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stop
  }catch(e){const msg=(e.name?e.name+': ':'')+(e.message||String(e));const retry=!mediaReady;stopMedia();status.textContent=retry?'Mikrofon/kamera gagal: '+msg+'. Periksa izin, akses mikrofon sistem, dan tutup aplikasi lain yang memakai audio.':'Panggilan gagal: '+msg;if(retry){start.disabled=false;start.style.display='inline-block';start.textContent='Coba lagi'}else if(callId)try{await api('/call',{id:callId,action:'end'})}catch(_){}}finally{busy=false}}
 </script></body></html>
 """.trimIndent()
+
+@Composable
+private fun ChatMediaDialog(message: OnlineMessage, token: String, close: () -> Unit) {
+    val context=LocalContext.current
+    var image by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
+    var video by remember(message.id) { mutableStateOf<File?>(null) }
+    var failure by remember(message.id) { mutableStateOf("") }
+    LaunchedEffect(message.id) {
+        try {
+            val row=request("/message-media?id="+message.id,token)
+            if(message.mime.startsWith("image/")) image=withContext(Dispatchers.IO) {
+                val bytes=Base64.decode(row.getString("media"),Base64.DEFAULT); val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts); var sample=1; while(maxOf(opts.outWidth,opts.outHeight)/sample>1800) sample*=2; opts.inJustDecodeBounds=false; opts.inSampleSize=sample; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.asImageBitmap() ?: error("Foto rusak")
+            } else video=withContext(Dispatchers.IO) { File.createTempFile("chat-",".mp4",context.cacheDir).apply { writeBytes(Base64.decode(row.getString("media"),Base64.DEFAULT)) } }
+        } catch(e:CancellationException){throw e} catch(e:Exception){failure=e.message ?: "Gagal membuka media"}
+    }
+    val file=video
+    DisposableEffect(file) { onDispose { file?.delete() } }
+    AlertDialog(onDismissRequest=close,title={Text(if(message.mime.startsWith("image/")) "Foto" else "Video")},text={Column(Modifier.fillMaxWidth()) { if(failure.isNotBlank()) Text(failure) else if(image!=null) Image(image!!,contentDescription="Foto chat",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit) else if(file!=null) AndroidView(factory={c->VideoView(c).apply { setVideoPath(file.absolutePath); val controller=android.widget.MediaController(c); controller.setAnchorView(this); setMediaController(controller); setOnPreparedListener { start() } } },modifier=Modifier.fillMaxWidth().height(300.dp)) else CircularProgressIndicator() }},confirmButton={TextButton(onClick=close){Text("Tutup")}})
+}
