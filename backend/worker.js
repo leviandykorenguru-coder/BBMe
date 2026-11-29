@@ -22,6 +22,7 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS contacts(owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS users(pin TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS encryption_keys(pin TEXT PRIMARY KEY, pub TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS message_media(id INTEGER PRIMARY KEY, mime TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS message_media_chunks(id INTEGER NOT NULL, part INTEGER NOT NULL, media TEXT NOT NULL, PRIMARY KEY(id,part))');
     this.sql.exec('CREATE INDEX IF NOT EXISTS recipient_idx ON messages(recipient,id)');
@@ -87,6 +88,22 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if(url.pathname==='/encryption-key'){
+        if(req.method==='POST'){
+          const pub=typeof p.pub==='string'?p.pub:'';
+          if(pub.length>256||!pub)return reply({error:'Invalid key'},400);
+          try{await crypto.subtle.importKey('spki',Uint8Array.from(atob(pub),x=>x.charCodeAt(0)),{name:'ECDH',namedCurve:'P-256'},false,[])}catch{return reply({error:'Invalid key'},400)}
+          this.sql.exec('INSERT OR IGNORE INTO encryption_keys VALUES (?,?)',me.pin,pub);
+          const saved=this.sql.exec('SELECT pub FROM encryption_keys WHERE pin=?',me.pin).toArray()[0];
+          if(saved.pub!==pub)return reply({error:'Kunci perangkat berbeda. Jangan hapus data aplikasi lama.'},409);
+          return reply({pub:saved.pub});
+        }
+        if(req.method==='GET'){
+          const pin=String(url.searchParams.get('pin')||me.pin).toUpperCase();
+          const row=this.sql.exec('SELECT pub FROM encryption_keys WHERE pin=?',pin).toArray()[0];
+          return row?reply(row):reply({error:'Kontak belum mengaktifkan E2EE'},404);
+        }
+      }
       if(url.pathname==='/migration'&&req.method==='POST'){
         const oldPin=String(p.oldPin||'').trim().toUpperCase(), now=Date.now();
         if(!/^[0-9A-F]{12}$/.test(oldPin)||oldPin===me.pin)return reply({error:'PIN lama tidak valid'},400);
@@ -167,6 +184,7 @@ export class Messenger {
         this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?",pin,pin);
         this.sql.exec('DELETE FROM credentials WHERE pin=?',pin);
         this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
+        this.sql.exec('DELETE FROM encryption_keys WHERE pin=?',pin);
         this.sql.exec('DELETE FROM users WHERE pin=?',pin);
         return reply({ok:true});
       }
@@ -177,9 +195,9 @@ export class Messenger {
       if(url.pathname==='/message-media'){
         if(req.method==='POST'){
           const to=String(p.to||'').toUpperCase(),mime=String(p.mime||''),media=String(p.media||'');
-          if(to===me.pin||!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!media||media.length>11184812||!/^[A-Za-z0-9+/]+={0,2}$/.test(media))return reply({error:'Media tidak valid atau melebihi 8 MB'},400);
+          if(to===me.pin||!['image/jpeg','image/png','image/webp','video/mp4','e2:image/jpeg','e2:image/png','e2:image/webp','e2:video/mp4'].includes(mime)||!media||media.length>11185000||!/^[A-Za-z0-9+/]+={0,2}$/.test(media))return reply({error:'Media tidak valid atau melebihi 8 MB'},400);
           if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
-          const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.startsWith('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});return reply(item,201);
+          const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.includes('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});return reply(item,201);
         }
         if(req.method==='GET'){
           const id=Number(url.searchParams.get('id')||0);
@@ -190,7 +208,7 @@ export class Messenger {
       }
       if(url.pathname==='/messages'&&req.method==='POST'){
         const to=String(p.to||'').toUpperCase(),body=typeof p.body==='string'?p.body.trim():'';
-        if(!body||body.length>4000||to===me.pin)return reply({error:'Invalid message'},400);
+        if(!body||body.length>(body.startsWith('E2V1:')?24000:4000)||to===me.pin)return reply({error:'Invalid message'},400);
         if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
         return reply(this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,body,Date.now()).toArray()[0],201);
       }
