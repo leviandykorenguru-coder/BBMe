@@ -293,7 +293,7 @@ export class Messenger {
       // WebRTC signaling: offer/answer SDP are shared only between the two PINs.
       if(url.pathname==='/calls'){
         const now=Date.now();
-        this.sql.exec("UPDATE calls SET state='ended' WHERE (state='ringing' AND created<?) OR created<?",now-90000,now-7200000);
+        this.sql.exec("UPDATE calls SET state='ended' WHERE state!='ended' AND ((state='ringing' AND created<?) OR created<?)",now-90000,now-7200000);
         if(req.method==='GET')return reply({calls:this.sql.exec("SELECT c.id,c.caller,c.mode,u.name FROM calls c JOIN users u ON u.pin=c.caller WHERE c.callee=? AND c.state='ringing' ORDER BY c.created DESC LIMIT 5",me.pin).toArray()});
         if(req.method==='POST'){
           const to=String(p.to||'').toUpperCase(),mode=String(p.mode||''),offer=String(p.offer||'');
@@ -306,10 +306,10 @@ export class Messenger {
       if(url.pathname==='/call'){
         const id=String(url.searchParams.get('id')||p.id||'');
         const c=this.sql.exec('SELECT * FROM calls WHERE id=? AND (caller=? OR callee=?)',id,me.pin,me.pin).toArray()[0];if(!c)return reply({error:'Call not found'},404);
-        if(c.created<Date.now()-7200000 || (c.state==='ringing'&&c.created<Date.now()-90000)){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);c.state='ended';}
+        if(c.state!=='ended' && (c.created<Date.now()-7200000 || (c.state==='ringing'&&c.created<Date.now()-90000))){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);c.state='ended';}
         if(req.method==='GET')return reply(c);
         if(req.method==='POST'){
-          if(p.action==='end'){this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);this.push(c.caller===me.pin?c.callee:c.caller,{kind:'call_end',id});return reply({ok:true});}
+          if(p.action==='end'){if(c.state==='ended')return reply({ok:true});this.sql.exec("UPDATE calls SET state='ended' WHERE id=?",id);this.push(c.caller===me.pin?c.callee:c.caller,{kind:'call_end',id});return reply({ok:true});}
           if(p.action==='answer'&&me.pin===c.callee&&c.state==='ringing'&&typeof p.answer==='string'&&p.answer.startsWith('v=0')&&p.answer.length<=80000){this.sql.exec("UPDATE calls SET state='accepted',answer=? WHERE id=?",p.answer,id);return reply({ok:true});}
           return reply({error:'Invalid call state'},409);
         }
