@@ -87,14 +87,43 @@ import org.json.JSONObject
 import java.net.URL
 import javax.net.ssl.HttpsURLConnection
 
-private val ClassicBlue = Color(0xFF126CAA)
-private val ClassicNavy = Color(0xFF172C45)
-private val ClassicPaper = Color(0xFFF5F8FC)
-private val ClassicGradient = Brush.horizontalGradient(listOf(Color(0xFF147DB4), Color(0xFF224E9B)))
+private val ClassicBlue = Color(0xFF087EB1)
+private val ClassicNavy = Color(0xFF122E43)
+private val ClassicPaper = Color(0xFFF1F5F7)
+private val ClassicGradient = Brush.horizontalGradient(listOf(Color(0xFF087EB1), Color(0xFF075D91)))
+private val ClassicMuted = Color(0xFF607789)
+@Composable
+private fun NavGlyph(index: Int, tint: Color) {
+    Canvas(Modifier.size(24.dp)) {
+        val u = size.width / 24f
+        when(index) {
+            0 -> {
+                drawRoundRect(tint, Offset(2*u,3*u),Size(20*u,15*u),CornerRadius(4*u),style=Stroke(1.8f*u))
+                drawPath(Path().apply { moveTo(6*u,18*u); lineTo(6*u,22*u); lineTo(11*u,18*u) },tint,style=Stroke(1.8f*u))
+                drawLine(tint,Offset(7*u,9*u),Offset(17*u,9*u),1.5f*u)
+                drawLine(tint,Offset(7*u,13*u),Offset(14*u,13*u),1.5f*u)
+            }
+            1 -> {
+                drawCircle(tint,4*u,Offset(12*u,7*u),style=Stroke(1.8f*u))
+                drawRoundRect(tint,Offset(4*u,14*u),Size(16*u,8*u),CornerRadius(4*u),style=Stroke(1.8f*u))
+            }
+            2 -> {
+                drawCircle(tint,9*u,Offset(12*u,12*u),style=Stroke(1.8f*u))
+                drawCircle(tint,3*u,Offset(12*u,12*u))
+                drawLine(tint,Offset(12*u,1*u),Offset(12*u,5*u),1.8f*u)
+            }
+            3 -> {
+                drawRoundRect(tint,Offset(2*u,2*u),Size(20*u,20*u),CornerRadius(5*u),style=Stroke(1.8f*u))
+                drawCircle(tint,3*u,Offset(12*u,9*u),style=Stroke(1.5f*u))
+                drawLine(tint,Offset(7*u,17*u),Offset(17*u,17*u),1.8f*u)
+            }
+        }
+    }
+}
 @Composable
 private fun ClassicAvatar(name: String, size: Int = 44, photo: ImageBitmap? = null) {
-    Box(Modifier.size(size.dp).background(Color(0xFFDCEAF5), RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
-        if (photo != null) Image(photo, contentDescription = "Foto profil " + name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(12.dp)))
+    Box(Modifier.size(size.dp).background(Color(0xFFDCEAF5), RoundedCornerShape(16.dp)), contentAlignment = Alignment.Center) {
+        if (photo != null) Image(photo, contentDescription = "Foto profil " + name, contentScale = ContentScale.Crop, modifier = Modifier.fillMaxSize().clip(RoundedCornerShape(16.dp)))
         else Text(name.take(2).uppercase(), color = ClassicBlue, fontWeight = FontWeight.Bold, fontSize = (size / 3).sp)
     }
 }
@@ -496,11 +525,11 @@ private fun OnlineRoot() {
     Surface(Modifier.fillMaxSize(), color = ClassicPaper) {
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().graphicsLayer { translationX = shakeX.value.dp.toPx(); translationY = shakeY.value.dp.toPx() }) {
             Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (active != null) Text("‹  ", color = Color.White, modifier = Modifier.clickable { active = null; draft = "" })
+                if (active != null) IconButton(onClick = { active = null; draft = "" }, modifier = Modifier.semantics { contentDescription = "Kembali" }) { Text("‹", color = Color.White, fontSize = 34.sp) }
                 if (me != null) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
                 Column(Modifier.weight(1f)) {
                     Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Text(if (me == null) "Registrasi PIN" else if (connected) "Terhubung ke server" else "Menghubungkan / offline", color = Color.White)
+                    Row(verticalAlignment = Alignment.CenterVertically) { if(me != null) { Box(Modifier.size(7.dp).background(if(connected) Color(0xFF83E5AB) else Color(0xFFFFCC80), CircleShape)); Spacer(Modifier.width(6.dp)) }; Text(if (me == null) "Pesan pribadi • PIN" else if (connected) "Terhubung ke server" else "Menghubungkan / offline", color = Color(0xFFE0F3FF), fontSize = 12.sp) }
                 }
                 active?.let { p -> IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"audio")) }, modifier = Modifier.semantics { contentDescription = "Panggilan suara" }) { CallGlyph(false) }; IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"video")) }, modifier = Modifier.semantics { contentDescription = "Panggilan video" }) { CallGlyph(true) } }
             }
@@ -539,12 +568,12 @@ private fun OnlineRoot() {
                             Text(if (tab == 0) "Percakapan" else "Kontak saya", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
                             TextButton(onClick = { showAdd = true; pinEntry = "" }) { Text("+ Tambah PIN") }
                         }
-                        OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true, placeholder = { Text(if (tab == 0) "Cari percakapan" else "Cari nama atau PIN") }, shape = RoundedCornerShape(24.dp))
+                        OutlinedTextField(search, { search = it }, modifier = Modifier.fillMaxWidth().padding(horizontal = 16.dp), singleLine = true, placeholder = { Text(if (tab == 0) "Cari percakapan" else "Cari nama atau PIN") }, shape = RoundedCornerShape(12.dp), colors = OutlinedTextFieldDefaults.colors(unfocusedContainerColor = Color.White, focusedContainerColor = Color.White))
                         val candidates = peers.filter { (tab == 1 || it.pin !in hidden) && (it.name.contains(search, true) || it.pin.contains(search, true)) }.sortedWith(compareByDescending<Peer> { it.pin in pinned }.thenByDescending { p -> messages.filter { it.sender == p.pin || it.recipient == p.pin }.maxOfOrNull { it.id } ?: 0L }.thenBy { it.name })
                         if (candidates.isEmpty()) {
                             Box(Modifier.weight(1f).fillMaxWidth(), contentAlignment = Alignment.Center) {
                                 Column(Modifier.padding(28.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(10.dp)) {
-                                    Text(if (search.isNotBlank()) "Tidak ada hasil" else if (tab == 0) "Belum ada percakapan" else "Belum ada kontak", style = MaterialTheme.typography.titleMedium)
+                                    Image(painterResource(R.drawable.bbme_logo), contentDescription = null, modifier = Modifier.size(66.dp)); Text(if (search.isNotBlank()) "Tidak ada hasil" else if (tab == 0) "Belum ada percakapan" else "Belum ada kontak", style = MaterialTheme.typography.titleMedium)
                                     Text(if (search.isNotBlank()) "Coba kata pencarian lain." else "Tambahkan PIN teman untuk mulai mengobrol.", color = Color.Gray)
                                     if (search.isBlank()) Button(onClick = { showAdd = true; pinEntry = "" }) { Text("Tambah teman") }
                                 }
@@ -552,11 +581,11 @@ private fun OnlineRoot() {
                         } else LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
                             items(candidates, key = { it.pin }) { p ->
                                 val last = messages.filter { it.sender == p.pin || it.recipient == p.pin }.maxByOrNull { it.id }
-                                Row(Modifier.fillMaxWidth().clickable { showChat(p) }.padding(horizontal = 16.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Row(Modifier.fillMaxWidth().background(Color.White).clickable { showChat(p) }.padding(horizontal = 16.dp, vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
                                     ClassicAvatar(p.name, 50, avatarPhotos[p.pin])
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
-                                        Text((if (p.pin in pinned) "📌 " else "") + p.name, style = MaterialTheme.typography.titleMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text((if (p.pin in pinned) "📌 " else "") + p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                         Text(if (tab == 1) p.pin else last?.body?.let { if(it.startsWith("E2V1:")) "🔒 Pesan terenkripsi" else it } ?: "Mulai percakapan", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     TextButton(onClick = { options = p }) { Text("⋮", fontSize = 23.sp) }
@@ -641,8 +670,8 @@ private fun OnlineRoot() {
                     listOf(0 to "Chat", 1 to "Kontak", 2 to "Story", 3 to "Profil").forEach { (index, label) ->
                         Column(Modifier.weight(1f).clickable { tab = index; search = ""; error = "" }.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.width(28.dp).height(3.dp).background(if (tab == index) Color(0xFF68D8FF) else Color.Transparent, RoundedCornerShape(2.dp)))
-                            Text(listOf("▰", "♟", "◉", "◈")[index], color = if (tab == index) Color(0xFF68D8FF) else Color(0xFFD0DDE9), fontSize = 22.sp)
-                            Text(label, color = if (tab == index) Color(0xFF68D8FF) else Color.White, fontSize = 11.sp)
+                            Spacer(Modifier.height(4.dp)); NavGlyph(index, if (tab == index) Color(0xFF68D8FF) else Color(0xFFD0DDE9))
+                            Text(label, color = if (tab == index) Color(0xFF68D8FF) else Color.White, fontSize = 11.sp, fontWeight = if(tab == index) FontWeight.Bold else FontWeight.Normal)
                         }
                     }
                 }
@@ -727,8 +756,9 @@ private fun OnlineRoot() {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(thread, key = { it.id }) { m ->
                         val mine = m.sender == me.pin
-                        Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
-                            Column(Modifier.widthIn(max = 300.dp).background(if (mine) Color(0xFFCBE9F8) else Color.White, RoundedCornerShape(topStart = 14.dp, topEnd = 14.dp, bottomStart = if (mine) 14.dp else 3.dp, bottomEnd = if (mine) 3.dp else 14.dp)).padding(12.dp)) {
+                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
+                            if(!mine) { ClassicAvatar(p.name, 30, avatarPhotos[p.pin]); Spacer(Modifier.width(6.dp)) }
+                            Column(Modifier.weight(1f, fill = false).widthIn(max = 290.dp).background(if (mine) Color(0xFFD4EEF9) else Color.White, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp)).padding(12.dp)) {
                                 Text(if (mine) me.name else p.name, fontSize = 11.sp, color = ClassicBlue, fontWeight = FontWeight.Bold)
                                 if(m.mime.isNotBlank()) { TextButton(onClick={selectedMessage=m}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") }; Text(if(m.mime.startsWith("e2:")) "🔒 Lampiran terenkripsi" else "Lampiran lama • tanpa E2EE",fontSize=10.sp,color=Color.Gray) } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
                                     val plain by produceState("🔒 Membuka pesan…",m.body,trustVersion,me.pin) { value=withContext(Dispatchers.IO){runCatching { String(ChatCrypto.decrypt(context,me.pin,m.sender,m.recipient,"text",m.body.removePrefix("E2V1:")),Charsets.UTF_8) }.getOrDefault("🔒 Pesan terkunci / kunci tidak cocok")} }
@@ -739,6 +769,7 @@ private fun OnlineRoot() {
                                     Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
                                 }
                             }
+                            if(mine) { Spacer(Modifier.width(6.dp)); ClassicAvatar(me.name, 30, avatarPhotos[me.pin]) }
                         }
                     }
                 }
@@ -752,7 +783,7 @@ private fun OnlineRoot() {
                         Row(Modifier.fillMaxWidth()) { row.forEach { emoji -> Text(emoji, fontSize = 24.sp, modifier = Modifier.weight(1f).clickable { draft = (draft + emoji).take(4000) }.padding(6.dp)) } }
                     }
                 }
-                Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth().background(Color.White).padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
                     OutlinedTextField(draft, { draft = it.take(4000) }, modifier = Modifier.weight(1f), placeholder = { Text("Tulis pesan...") }, maxLines = 4)
                     Spacer(Modifier.width(8.dp))
                     Button(enabled = !busy && draft.isNotBlank(), onClick = {
@@ -810,7 +841,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     }
     LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(10000) } }
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text("Story • 24 jam", style = MaterialTheme.typography.titleLarge)
+        Text("Pembaruan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text("Story • 24 jam", color = ClassicMuted, fontSize = 13.sp)
         Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
         OutlinedTextField(caption, { caption = it.take(500) }, label = { Text("Tulis story") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -823,7 +854,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(stories, key = { it.id }) { item ->
                 Card(Modifier.fillMaxWidth().clickable { selected = item; selectedData = ""; if (item.mime.isNotEmpty()) scope.launch { try { val j = request("/stories?id=" + item.id, token); if (selected?.id == item.id) selectedData = j.getString("media") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Media gagal dimuat" } } }) {
-                    Column(Modifier.padding(14.dp)) { Text(item.name, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) }
+                    Row(Modifier.fillMaxWidth().background(Color.White).padding(14.dp), verticalAlignment = Alignment.Top) { ClassicAvatar(item.name,42); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(item.name, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) } }
                 }
             }
         }
@@ -896,7 +927,7 @@ private fun CallScreen(spec: CallSpec, token: String, onClose: () -> Unit) {
     BackHandler { close() }
     DisposableEffect(web) { onDispose { web.stopLoading(); web.removeJavascriptInterface("BBMeNative"); web.destroy() } }
     Column(Modifier.fillMaxSize().systemBarsPadding().background(Color(0xFF10283F))) {
-        Text(spec.name, style = MaterialTheme.typography.headlineSmall, color = Color.White, modifier = Modifier.padding(16.dp))
+        Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(16.dp), verticalAlignment = Alignment.CenterVertically) { ClassicAvatar(spec.name,48); Spacer(Modifier.width(12.dp)); Column { Text(spec.name, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White); Text(if(spec.mode == "video") "Panggilan video" else "Panggilan suara", color = Color(0xFFD9F0FF), fontSize = 13.sp) } }
         AndroidView(factory = { web.apply { requestFocus() } }, modifier = Modifier.weight(1f).fillMaxWidth())
         Button(onClick = { close() }, enabled = !closing, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFB3261E)), modifier = Modifier.align(Alignment.CenterHorizontally).padding(16.dp)) { Text(if (closing) "Mengakhiri…" else "Akhiri panggilan") }
     }
