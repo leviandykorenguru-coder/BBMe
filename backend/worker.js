@@ -25,6 +25,8 @@ export class Messenger {
     this.sql.exec('CREATE INDEX IF NOT EXISTS recipient_idx ON messages(recipient,id)');
     this.sql.exec('CREATE INDEX IF NOT EXISTS sender_idx ON messages(sender,id)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS receipts(message_id INTEGER PRIMARY KEY, delivered INTEGER NOT NULL, read_at INTEGER NOT NULL DEFAULT 0)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS avatars(pin TEXT PRIMARY KEY, media TEXT NOT NULL, updated INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS story_chunks(story_id INTEGER NOT NULL, part INTEGER NOT NULL, media TEXT NOT NULL, PRIMARY KEY(story_id,part))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, body TEXT NOT NULL, mime TEXT NOT NULL, media TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec("CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL, mode TEXT NOT NULL, offer TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, created INTEGER NOT NULL)");
   }
@@ -36,7 +38,7 @@ export class Messenger {
       let p={};
       if(req.method==='POST'){
         const raw=await req.text();
-        if(raw.length>(url.pathname==='/stories'?1000000:120000))return reply({error:'Request too large'},413);
+        if(raw.length>(url.pathname==='/stories'?11200000:url.pathname==='/avatar'?600000:120000))return reply({error:'Request too large'},413);
         try{p=JSON.parse(raw)}catch{return reply({error:'Invalid JSON'},400)}
         if(!p||typeof p!=='object')return reply({error:'Invalid JSON'},400);
       }
@@ -127,6 +129,22 @@ export class Messenger {
           return created?reply({username,recovery}):reply({error:'Username sudah dipakai atau akun sudah terhubung'},409);
         }
       }
+      if(url.pathname==='/avatar'){
+        if(req.method==='POST'){
+          const media=typeof p.media==='string'?p.media:'';
+          if(media.length>500000 || (media && (!/^[A-Za-z0-9+/]+={0,2}$/.test(media)||!media.startsWith('/9j/'))))return reply({error:'Foto profil tidak valid'},400);
+          const updated=Date.now();
+          this.sql.exec('INSERT INTO avatars VALUES (?,?,?) ON CONFLICT(pin) DO UPDATE SET media=excluded.media,updated=excluded.updated',me.pin,media,updated);
+          return reply({ok:true,updated});
+        }
+        if(req.method==='GET'){
+          const pin=String(url.searchParams.get('pin')||me.pin).toUpperCase();
+          if(pin!==me.pin&&!this.sql.exec('SELECT 1 FROM contacts WHERE owner=? AND peer=? UNION ALL SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1',me.pin,pin,me.pin,pin,pin,me.pin).toArray().length)return reply({error:'Kontak tidak ditemukan'},404);
+          const row=this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0};
+          if(url.searchParams.has('since')&&Number(url.searchParams.get('since'))===row.updated)return reply({updated:row.updated,unchanged:true});
+          return reply(row);
+        }
+      }
       if(url.pathname==='/contacts'){
         if(req.method==='GET')return reply({contacts:this.sql.exec('SELECT u.pin,u.name FROM contacts c JOIN users u ON u.pin=c.peer WHERE c.owner=?',me.pin).toArray()});
         if(req.method==='POST'){
@@ -139,7 +157,9 @@ export class Messenger {
         const pin=me.pin;
         this.sql.exec('DELETE FROM receipts WHERE message_id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
         this.sql.exec('DELETE FROM messages WHERE sender=? OR recipient=?',pin,pin);
+        this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE author=?)',pin);
         this.sql.exec('DELETE FROM stories WHERE author=?',pin);
+        this.sql.exec('DELETE FROM avatars WHERE pin=?',pin);
         this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?",pin,pin);
         this.sql.exec('DELETE FROM credentials WHERE pin=?',pin);
         this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
@@ -180,17 +200,18 @@ export class Messenger {
       // Stories are visible to the author and existing conversation partners only.
       if(url.pathname==='/stories'){
         const cutoff=Date.now()-86400000;
+        this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE created<=?)',cutoff);
         this.sql.exec('DELETE FROM stories WHERE created<=?',cutoff);
         if(req.method==='POST'){
           const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||'');
-          if(!body&&!media||media.length>900000||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
+          if(!body&&!media||media.length>11184812||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
           if(this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=?',me.pin).toArray()[0].n>=5)return reply({error:'Maximum 5 stories per day'},429);
-          const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created) VALUES (?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'',media,Date.now()).toArray()[0];return reply(item,201);
+          const item=this.storage.transactionSync(()=>{const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created) VALUES (?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'','',Date.now()).toArray()[0];for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO story_chunks VALUES (?,?,?)',item.id,i/500000,media.slice(i,i+500000));return item;});return reply(item,201);
         }
         if(req.method==='GET'){
           const visibility='(s.author=? OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
-          if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,me.pin,me.pin).toArray()[0];return row?reply(row):reply({error:'Story not found'},404);}
+          if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
           return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,me.pin,me.pin).toArray()});
         }
       }
