@@ -262,7 +262,7 @@ export class Messenger {
         for(const id of p.ids){
           if(!Number.isSafeInteger(id)||id<1)continue;
           if(!this.sql.exec('SELECT id FROM messages WHERE id=? AND recipient=?',id,me.pin).toArray().length)continue;
-          this.sql.exec('INSERT INTO receipts(message_id,delivered,read_at) VALUES (?,?,?) ON CONFLICT(message_id) DO UPDATE SET read_at=MAX(read_at,excluded.read_at)',id,now,p.kind==='read'?now:0);
+          this.sql.exec('INSERT INTO receipts(message_id,delivered,read_at) VALUES (?,?,?) ON CONFLICT(message_id) DO UPDATE SET read_at=excluded.read_at WHERE receipts.read_at=0 AND excluded.read_at>0',id,now,p.kind==='read'?now:0);
         }
         return reply({ok:true});
       }
