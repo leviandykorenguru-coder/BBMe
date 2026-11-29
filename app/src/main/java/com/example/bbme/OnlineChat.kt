@@ -91,6 +91,10 @@ private fun OnlineRoot() {
     var name by remember { mutableStateOf("") }
     var pinEntry by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
+    var emojiOpen by remember { mutableStateOf(false) }
+    var broadcastText by remember { mutableStateOf("") }
+    var broadcastTargets by remember { mutableStateOf(setOf<String>()) }
+    var broadcastResult by remember { mutableStateOf("") }
     var active by remember { mutableStateOf<Peer?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -124,6 +128,12 @@ private fun OnlineRoot() {
     }
     val scope = rememberCoroutineScope()
     val me = account
+    suspend fun sendOnline(target: String, body: String) {
+        val token = me?.token ?: return
+        val j = request("/messages", token, JSONObject().put("to", target).put("body", body))
+        val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"))
+        if (messages.none { it.id == m.id }) messages.add(m)
+    }
     fun addPeer(peer: Peer) {
         val index = peers.indexOfFirst { it.pin == peer.pin }
         if (index == -1) peers.add(peer) else peers[index] = peer
@@ -207,8 +217,8 @@ private fun OnlineRoot() {
 
                 }
             } else if (active == null) {
-                val labels = listOf("Chat", "Kontak", "Story", "Profil")
-                val glyphs = listOf("●", "▤", "◉", "◈")
+                val labels = listOf("Chat", "Kontak", "Story", "Profil", "Siaran")
+                val glyphs = listOf("●", "▤", "◉", "◈", "↗")
                 Row(Modifier.fillMaxWidth().background(Color(0xFFF3F7FA))) {
                     labels.forEachIndexed { index, label ->
                         Column(Modifier.weight(1f).clickable { tab = index; search = ""; error = "" }.padding(vertical = 12.dp), horizontalAlignment = Alignment.CenterHorizontally) {
@@ -251,6 +261,28 @@ private fun OnlineRoot() {
                         }
                     }
                     2 -> OnlineStories(me.token, Modifier.weight(1f).fillMaxWidth())
+                    4 -> Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("Broadcast", style = MaterialTheme.typography.titleLarge)
+                        Text("Kirim pesan pribadi yang sama ke kontak pilihan.", color = Color.Gray)
+                        OutlinedTextField(broadcastText, { broadcastText = it.take(4000) }, label = { Text("Pesan siaran") }, modifier = Modifier.fillMaxWidth(), maxLines = 4, enabled = !busy)
+                        if (peers.isEmpty()) Text("Tambahkan kontak terlebih dahulu.")
+                        LazyColumn(Modifier.weight(1f)) {
+                            items(peers.sortedBy { it.name }, key = { it.pin }) { peer ->
+                                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                                    Checkbox(checked = peer.pin in broadcastTargets, enabled = !busy, onCheckedChange = { checked -> broadcastTargets = if (checked) broadcastTargets + peer.pin else broadcastTargets - peer.pin })
+                                    Text(peer.name, modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                        if (broadcastResult.isNotBlank()) Text(broadcastResult)
+                        Button(enabled = !busy && broadcastTargets.isNotEmpty() && broadcastText.isNotBlank(), onClick = {
+                            val targets = broadcastTargets.toList(); val body = broadcastText.trim(); busy = true; broadcastResult = ""
+                            scope.launch {
+                                var count = 0; val failed = mutableSetOf<String>()
+                                try { for (target in targets) { try { sendOnline(target, body); count++ } catch (e: CancellationException) { throw e } catch (_: Exception) { failed.add(target) } }; broadcastResult = "Terkirim ke " + count + " kontak. Gagal: " + failed.size; broadcastTargets = failed; if (failed.isEmpty()) broadcastText = "" } finally { busy = false }
+                            }
+                        }, modifier = Modifier.fillMaxWidth()) { Text(if (busy) "Mengirim..." else "Kirim ke " + broadcastTargets.size + " kontak") }
+                    }
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.size(80.dp).background(Color(0xFFE0EDF7), CircleShape), contentAlignment = Alignment.Center) { Text(me.name.take(1).uppercase(), color = Color(0xFF1675C1), fontSize = 32.sp) }
                         Text(me.name, style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold)
@@ -258,6 +290,7 @@ private fun OnlineRoot() {
                         Text(me.pin, style = MaterialTheme.typography.titleLarge)
                         Button(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("BBMe PIN", me.pin)) }) { Text("Salin PIN") }
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
+                        TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         Text("BBMe Beta • Pesan melalui HTTPS; belum E2EE.", color = Color.Gray)
                         Text("Panggilan eksperimental: kedua aplikasi harus terbuka. Grup dan foto profil online belum tersedia.", color = Color.Gray)
                     }
@@ -304,13 +337,23 @@ private fun OnlineRoot() {
                         val mine = m.sender == me.pin
                         Box(Modifier.fillMaxWidth(), contentAlignment = if (mine) Alignment.CenterEnd else Alignment.CenterStart) {
                             Column(Modifier.widthIn(max = 300.dp).background(if (mine) Color(0xFFD9ECFF) else Color(0xFFF0F2F4), RoundedCornerShape(12.dp)).padding(12.dp)) {
-                                Text(m.body)
+                                if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else Text(m.body)
                                 if (mine) {
                                     val state = receipts[m.id] ?: 0
                                     Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
                                 }
                             }
                         }
+                    }
+                }
+                Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(enabled = !busy, onClick = { busy = true; error = ""; scope.launch { try { sendOnline(p.pin, "PING!") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "PING gagal" } finally { busy = false } } }) { Text("PING!") }
+                    TextButton(onClick = { emojiOpen = !emojiOpen }) { Text("😀 Emoji") }
+                    TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)) }) { Text("Salin PIN") }
+                }
+                if (emojiOpen) Column(Modifier.fillMaxWidth().padding(horizontal = 8.dp)) {
+                    listOf("😀", "😂", "😍", "😎", "😢", "😡", "👍", "🙏", "❤️", "🎉", "🔥", "🤔").chunked(6).forEach { row ->
+                        Row(Modifier.fillMaxWidth()) { row.forEach { emoji -> Text(emoji, fontSize = 24.sp, modifier = Modifier.weight(1f).clickable { draft = (draft + emoji).take(4000) }.padding(6.dp)) } }
                     }
                 }
                 Row(Modifier.padding(8.dp), verticalAlignment = Alignment.CenterVertically) {
