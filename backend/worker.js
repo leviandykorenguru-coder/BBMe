@@ -3,9 +3,22 @@ export default { async fetch(req, env) {
   if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
+const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
+const randomHex = n => hex(crypto.getRandomValues(new Uint8Array(n)));
+const hashPassword = async (password,salt) => {
+  const key = await crypto.subtle.importKey('raw',new TextEncoder().encode(password),'PBKDF2',false,['deriveBits']);
+  return hex(await crypto.subtle.deriveBits({name:'PBKDF2',hash:'SHA-256',salt:new TextEncoder().encode(salt),iterations:100000},key,256));
+};
+const validUser = u => /^[a-z0-9._]{3,20}$/.test(u);
+const validPass = p => typeof p==='string' && p.length>=10 && p.length<=128;
+const same = (a,b) => { if(a.length!==b.length)return false; let d=0; for(let i=0;i<a.length;i++)d|=a.charCodeAt(i)^b.charCodeAt(i); return d===0; };
 export class Messenger {
   constructor(ctx) {
+    this.storage=ctx.storage;
     this.sql=ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS auth_limits(key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS contacts(owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS users(pin TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL)');
     this.sql.exec('CREATE INDEX IF NOT EXISTS recipient_idx ON messages(recipient,id)');
@@ -26,24 +39,76 @@ export class Messenger {
         try{p=JSON.parse(raw)}catch{return reply({error:'Invalid JSON'},400)}
         if(!p||typeof p!=='object')return reply({error:'Invalid JSON'},400);
       }
+      const username=typeof p.username==='string'?p.username.trim().toLowerCase():'';
+      const password=p.password;
+      const authPath=['/register','/login','/recover','/credentials'].includes(url.pathname)&&req.method==='POST';
+      if(authPath){
+        const now=Date.now();
+        const client=await digest(req.headers.get('CF-Connecting-IP')||'unknown');
+        this.sql.exec('DELETE FROM auth_limits WHERE expires<=?',now);
+        const keys=['ip:'+client]; if(validUser(username))keys.push('user:'+username);
+        for(const key of keys){const row=this.sql.exec('SELECT count FROM auth_limits WHERE key=?',key).toArray()[0]; if(row&&row.count>=(key.startsWith('ip:')?30:8))return reply({error:'Terlalu banyak percobaan. Coba lagi 15 menit.'},429);}
+        for(const key of keys)this.sql.exec('INSERT INTO auth_limits VALUES (?,?,1) ON CONFLICT(key) DO UPDATE SET count=count+1',key,now+900000);
+      }
+      if((url.pathname==='/login'||url.pathname==='/recover')&&req.method==='POST'){
+        if(!validUser(username)||!validPass(password))return reply({error:'Username atau sandi tidak valid'},400);
+        const row=this.sql.exec('SELECT c.*,u.name FROM credentials c JOIN users u ON u.pin=c.pin WHERE username=?',username).toArray()[0];
+        const recovering=url.pathname==='/recover';
+        const candidate=recovering?await digest(String(p.recovery||'').trim().toUpperCase().replaceAll('-','')):await hashPassword(password,row?.salt||'00000000000000000000000000000000');
+        if(!row||!same(candidate,recovering?row.recovery_hash:row.password_hash))return reply({error:'Username, sandi atau kode pemulihan salah'},401);
+        const token=crypto.randomUUID()+crypto.randomUUID(), tokenHash=await digest(token);
+        let recovery='';
+        if(recovering){
+          recovery=randomHex(16).toUpperCase(); const salt=randomHex(16), passHash=await hashPassword(password,salt), recoveryHash=await digest(recovery);
+          const updated=this.storage.transactionSync(()=>{const current=this.sql.exec('SELECT recovery_hash FROM credentials WHERE pin=?',row.pin).toArray()[0];if(!current||!same(current.recovery_hash,row.recovery_hash))return false;this.sql.exec('UPDATE credentials SET salt=?,password_hash=?,recovery_hash=? WHERE pin=?',salt,passHash,recoveryHash,row.pin);this.sql.exec('UPDATE users SET token=? WHERE pin=?',tokenHash,row.pin);return true;});
+          if(!updated)return reply({error:'Kode pemulihan sudah digunakan'},409);
+        }else{
+          const updated=this.storage.transactionSync(()=>{const current=this.sql.exec('SELECT password_hash FROM credentials WHERE pin=?',row.pin).toArray()[0];if(!current||!same(current.password_hash,row.password_hash))return false;this.sql.exec('UPDATE users SET token=? WHERE pin=?',tokenHash,row.pin);return true;});if(!updated)return reply({error:'Silakan masuk ulang'},409);
+        }
+        return reply({pin:row.pin,name:row.name,username,token,recovery});
+      }
       if(url.pathname==='/register'&&req.method==='POST'){
         const name=String(p.name||'').trim().slice(0,80);
         if(!name)return reply({error:'Name required'},400);
         const token=crypto.randomUUID()+crypto.randomUUID();
         const pin=crypto.randomUUID().replaceAll('-','').slice(0,12).toUpperCase();
-        this.sql.exec('INSERT INTO users VALUES (?,?,?)',pin,name,await digest(token));
-        return reply({pin,name,token},201);
+        if(!validUser(username)||!validPass(password))return reply({error:'Username 3–20 karakter dan sandi minimal 10 karakter diperlukan'},400);
+        const salt=randomHex(16), recovery=randomHex(16).toUpperCase(), passHash=await hashPassword(password,salt), recoveryHash=await digest(recovery), tokenHash=await digest(token);
+        const created=this.storage.transactionSync(()=>{if(this.sql.exec('SELECT pin FROM credentials WHERE username=?',username).toArray().length)return false;this.sql.exec('INSERT INTO users VALUES (?,?,?)',pin,name,tokenHash);this.sql.exec('INSERT INTO credentials VALUES (?,?,?,?,?)',pin,username,salt,passHash,recoveryHash);return true;});
+        if(!created)return reply({error:'Username sudah dipakai'},409);
+        return reply({pin,name,username,token,recovery},201);
       }
       const token=req.headers.get('Authorization')?.replace(/^Bearer /,'')||'';
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if(url.pathname==='/credentials'){
+        const existing=this.sql.exec('SELECT username FROM credentials WHERE pin=?',me.pin).toArray()[0];
+        if(req.method==='GET')return reply({username:existing?.username||''});
+        if(req.method==='POST'){
+          if(existing)return reply({error:'Akun sudah mempunyai username'},409);
+          if(!validUser(username)||!validPass(password))return reply({error:'Username atau sandi tidak valid'},400);
+          const salt=randomHex(16), recovery=randomHex(16).toUpperCase(), passHash=await hashPassword(password,salt), recoveryHash=await digest(recovery);
+          const created=this.storage.transactionSync(()=>{if(this.sql.exec('SELECT pin FROM credentials WHERE pin=? OR username=?',me.pin,username).toArray().length)return false;this.sql.exec('INSERT INTO credentials VALUES (?,?,?,?,?)',me.pin,username,salt,passHash,recoveryHash);return true;});
+          return created?reply({username,recovery}):reply({error:'Username sudah dipakai atau akun sudah terhubung'},409);
+        }
+      }
+      if(url.pathname==='/contacts'){
+        if(req.method==='GET')return reply({contacts:this.sql.exec('SELECT u.pin,u.name FROM contacts c JOIN users u ON u.pin=c.peer WHERE c.owner=?',me.pin).toArray()});
+        if(req.method==='POST'){
+          const pins=Array.isArray(p.pins)?p.pins.slice(0,100):[];
+          for(const pin of pins)if(typeof pin==='string'&&pin!==me.pin&&/^[0-9A-F]{12}$/.test(pin)&&this.sql.exec('SELECT pin FROM users WHERE pin=?',pin).toArray().length)this.sql.exec('INSERT OR IGNORE INTO contacts VALUES (?,?)',me.pin,pin);
+          return reply({ok:true});
+        }
+      }
       if(url.pathname==='/account'&&req.method==='DELETE'){
         const pin=me.pin;
         this.sql.exec('DELETE FROM receipts WHERE message_id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
         this.sql.exec('DELETE FROM messages WHERE sender=? OR recipient=?',pin,pin);
         this.sql.exec('DELETE FROM stories WHERE author=?',pin);
         this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?",pin,pin);
+        this.sql.exec('DELETE FROM credentials WHERE pin=?',pin);
+        this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
         this.sql.exec('DELETE FROM users WHERE pin=?',pin);
         return reply({ok:true});
       }
