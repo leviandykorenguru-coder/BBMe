@@ -92,6 +92,108 @@ private val ClassicNavy = Color(0xFF122E43)
 private val ClassicPaper = Color(0xFFF1F5F7)
 private val ClassicGradient = Brush.horizontalGradient(listOf(Color(0xFF087EB1), Color(0xFF075D91)))
 private val ClassicMuted = Color(0xFF607789)
+
+@Composable
+private fun ConnectionDot(connected: Boolean, size: Int = 10) {
+    val pulse = remember { Animatable(1f) }
+    LaunchedEffect(connected) {
+        pulse.snapTo(1f)
+        while (true) {
+            pulse.animateTo(0.22f, tween(480))
+            pulse.animateTo(1f, tween(480))
+        }
+    }
+    Box(Modifier.size(size.dp).graphicsLayer { alpha = pulse.value }
+        .background(if (connected) Color(0xFF27D765) else Color(0xFFF04444), CircleShape)
+        .semantics { contentDescription = if (connected) "Server online" else "Server offline" })
+}
+
+@Composable
+private fun AboutSection(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Card(Modifier.fillMaxWidth(), shape = RoundedCornerShape(15.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.White)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text(title, color = ClassicBlue, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
+            HorizontalDivider()
+            content()
+        }
+    }
+}
+
+@Composable
+private fun AboutLine(label: String, value: String) {
+    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+        Text(label, color = ClassicMuted, modifier = Modifier.weight(0.4f), fontSize = 13.sp)
+        Text(value, modifier = Modifier.weight(0.6f), color = ClassicNavy, fontSize = 13.sp, fontWeight = FontWeight.Medium)
+    }
+}
+
+@Composable
+private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
+    val context = LocalContext.current
+    val version = remember(context) { runCatching { context.packageManager.getPackageInfo(context.packageName, 0).versionName }.getOrNull() ?: "Beta" }
+    val webView = remember(context) { if (Build.VERSION.SDK_INT >= 26) WebView.getCurrentWebViewPackage()?.versionName ?: "—" else "—" }
+    Column(modifier.verticalScroll(rememberScrollState()).padding(16.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Column(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Image(painterResource(R.drawable.bbme_logo), contentDescription = "Logo BBMe", modifier = Modifier.size(88.dp))
+            Text("BBMe", color = ClassicBlue, style = MaterialTheme.typography.headlineLarge, fontWeight = FontWeight.Bold)
+            Text("Versi " + version, color = ClassicMuted, fontSize = 13.sp)
+            Text("Nostalgia dalam genggaman.", color = ClassicNavy, fontWeight = FontWeight.Bold)
+            Text("Menghidupkan kembali pengalaman berkirim pesan klasik untuk generasi masa kini.", color = ClassicMuted, fontSize = 14.sp, textAlign = androidx.compose.ui.text.style.TextAlign.Center)
+        }
+        AboutSection("Informasi Aplikasi") {
+            AboutLine("Nama aplikasi", "BBMe")
+            AboutLine("Versi", version)
+            AboutLine("Platform", "Android " + Build.VERSION.RELEASE)
+            AboutLine("WebView", webView)
+            AboutLine("Nama paket", context.packageName)
+            AboutLine("Pengembang", "Andi Kore")
+            AboutLine("Server", "Cloudflare Workers")
+            AboutLine("Notifikasi", "Layanan latar belakang; FCM belum aktif")
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Status server", color = ClassicMuted, modifier = Modifier.weight(1f), fontSize = 13.sp)
+                ConnectionDot(connected, 12)
+            }
+        }
+        AboutSection("Fitur Unggulan") {
+            listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan broadcast", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
+        }
+        AboutSection("Keamanan & Privasi") {
+            Text("Komunikasi ke server menggunakan HTTPS. E2EE beta untuk chat dan lampiran setelah verifikasi kontak.", fontSize = 14.sp)
+            Text("Story, PING, panggilan dan pesan lama belum termasuk E2EE. Kunci chat tersimpan di perangkat; jangan hapus data aplikasi tanpa memahami risiko kehilangan kunci.", color = ClassicMuted, fontSize = 13.sp)
+        }
+        AboutSection("Kelebihan dan Batasan") {
+            Text("Kelebihan", fontWeight = FontWeight.Bold)
+            listOf("Pendaftaran tanpa nomor telepon atau email", "Identitas pengguna berbasis PIN", "Tampilan messenger klasik", "Komunikasi teks, suara dan video").forEach { Text("• " + it, fontSize = 14.sp) }
+            Text("Batasan", fontWeight = FontWeight.Bold)
+            listOf("Membutuhkan koneksi internet", "Kualitas panggilan bergantung pada jaringan", "Panggilan masih eksperimental; aplikasi perlu terbuka pada kedua perangkat", "Notifikasi latar belakang bergantung pada izin dan pengaturan Android; integrasi FCM belum aktif", "Grup belum tersedia").forEach { Text("• " + it, fontSize = 14.sp) }
+        }
+        AboutSection("Tentang Pengembangan") {
+            Text("BBMe adalah proyek messenger independen yang terinspirasi oleh pengalaman komunikasi klasik, untuk menghadirkan kembali kesederhanaan dan kehangatan berkirim pesan.", fontSize = 14.sp)
+            Text("BBMe tidak berafiliasi dengan BlackBerry Limited maupun layanan resmi BlackBerry Messenger.", color = ClassicMuted, fontSize = 13.sp)
+            Text("Teknologi", fontWeight = FontWeight.Bold)
+            Text("Kotlin • Jetpack Compose • WebRTC • Cloudflare • Firebase (persiapan FCM)", fontSize = 13.sp)
+            Text("Lisensi", fontWeight = FontWeight.Bold)
+            Text("BBMe © 2026 Andi Kore. Komponen pihak ketiga mengikuti lisensinya masing-masing.", fontSize = 13.sp)
+        }
+        AboutSection("Special Thanks") {
+            Text("ChatGPT • Dola AI & Muse AI • Pos-El dan komunitas pengembang • Noviandi A. Dj. Kore • Istri dan anak-anak saya: Holy, Clara, dan Tulus • Seluruh pengguna dan penguji BBMe.", fontSize = 14.sp)
+            Text("Terutama kepada TUHAN YESUS Kristus, yang selalu memberikan kesehatan, hikmat dan kekuatan.", fontSize = 14.sp)
+            Box(Modifier.fillMaxWidth().background(Color(0xFFE5F3FA), RoundedCornerShape(10.dp)).padding(12.dp)) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Apa pun juga yang kamu perbuat, perbuatlah dengan segenap hatimu seperti untuk Tuhan dan bukan untuk manusia.", color = ClassicBlue, fontSize = 14.sp, fontStyle = androidx.compose.ui.text.font.FontStyle.Italic)
+                    Text("Kolose 3:23", color = ClassicBlue, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+        Column(Modifier.fillMaxWidth().padding(vertical = 10.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("BBMe © 2026", color = ClassicBlue, fontWeight = FontWeight.Bold)
+            Text("Dikembangkan dengan semangat dan kasih.", color = ClassicMuted, fontSize = 12.sp)
+            Text("Made with love in Indonesia 🇮🇩", color = ClassicMuted, fontSize = 12.sp)
+        }
+    }
+}
+
 @Composable
 private fun NavGlyph(index: Int, tint: Color) {
     Canvas(Modifier.size(24.dp)) {
@@ -550,7 +652,7 @@ private fun OnlineRoot() {
         if (index == -1) peers.add(peer) else peers[index] = peer
         prefs.edit().putStringSet("peers", peers.map { it.pin + "|" + it.name }.toSet()).apply()
     }
-    BackHandler(active != null || tab != 0) { if (active != null) { active = null; draft = "" } else { tab = 0; search = "" } }
+    BackHandler(active != null || tab != 0) { if (active != null) { active = null; draft = "" } else { tab = if (tab == 6) 5 else 0; search = "" } }
     LaunchedEffect(me?.token) {
         if (me == null) return@LaunchedEffect
         var cursor = 0L
@@ -640,11 +742,11 @@ private fun OnlineRoot() {
     Surface(Modifier.fillMaxSize(), color = ClassicPaper) {
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().graphicsLayer { translationX = shakeX.value.dp.toPx(); translationY = shakeY.value.dp.toPx() }) {
             Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (active != null) IconButton(onClick = { active = null; draft = "" }, modifier = Modifier.semantics { contentDescription = "Kembali" }) { Text("‹", color = Color.White, fontSize = 34.sp) }
-                if (me != null) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
+                if (active != null || tab == 6) IconButton(onClick = { if (active != null) { active = null; draft = "" } else tab = 5 }, modifier = Modifier.semantics { contentDescription = "Kembali" }) { Text("‹", color = Color.White, fontSize = 34.sp) }
+                if (me != null && tab != 6) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
                 Column(Modifier.weight(1f)) {
-                    Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    Row(verticalAlignment = Alignment.CenterVertically) { if(me != null) { Box(Modifier.size(7.dp).background(if(connected) Color(0xFF83E5AB) else Color(0xFFFFCC80), CircleShape)); Spacer(Modifier.width(6.dp)) }; Text(if (me == null) "Pesan pribadi • PIN" else if (connected) "Terhubung ke server" else "Menghubungkan / offline", color = Color(0xFFE0F3FF), fontSize = 12.sp) }
+                    Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else if (tab == 6 && me != null) "Tentang BBMe" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                    if (me == null) Text("Pesan pribadi • PIN", color = Color(0xFFE0F3FF), fontSize = 12.sp) else { Spacer(Modifier.height(5.dp)); ConnectionDot(connected) }
                 }
                 active?.let { p -> IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"audio")) }, modifier = Modifier.semantics { contentDescription = "Panggilan suara" }) { CallGlyph(false) }; IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"video")) }, modifier = Modifier.semantics { contentDescription = "Panggilan video" }) { CallGlyph(true) } }
             }
@@ -748,13 +850,16 @@ private fun OnlineRoot() {
                         AlertSoundSettings()
                         HorizontalDivider()
                         Text("KONEKSI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text(if (connected) "Terhubung ke server" else "Offline")
+                        ConnectionDot(connected, 13)
                         Text("Panggilan membutuhkan aplikasi terbuka pada kedua perangkat.", color = Color.Gray)
                         HorizontalDivider()
                         Text("PRIVASI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
                         Text("E2EE beta untuk chat dan lampiran setelah verifikasi kontak. Story, PING, panggilan dan pesan lama belum termasuk. Kunci hanya di perangkat; jangan hapus data aplikasi.", color = Color.Gray)
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun", color = Color.Red) }
+                        HorizontalDivider()
+                        TextButton(onClick = { tab = 6 }) { Text("Tentang BBMe  ›") }
                     }
+                    6 -> AboutBBMe(connected, Modifier.weight(1f).fillMaxWidth())
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.clickable { if(avatarPhotos[me.pin]!=null) photoPreview=true else if(!photoBusy) picker.launch("image/*") }) { ClassicAvatar(me.name,100,avatarPhotos[me.pin]) }
                         Row { TextButton(enabled = !photoBusy, onClick = { picker.launch("image/*") }) { Text(if(photoBusy) "Mengunggah..." else "Ganti foto profil") }; if(avatarPhotos[me.pin]!=null) TextButton(enabled=!photoBusy,onClick={ photoBusy=true; scope.launch { try { val j=request("/avatar",me.token,JSONObject().put("media","")); avatarPhotos.remove(me.pin); avatarTimes[me.pin]=j.getLong("updated") } catch(e: CancellationException){throw e} catch(e:Exception){error=e.message ?: "Gagal menghapus foto"} finally {photoBusy=false} } }) { Text("Hapus") } }
@@ -778,7 +883,7 @@ private fun OnlineRoot() {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            listOf(2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan").forEach { (index, title) ->
+                            listOf(2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
                                 DropdownMenuItem(text = { Text(title) }, onClick = { tab = index; menuOpen = false; search = ""; error = "" })
                             }
                         }
@@ -1150,3 +1255,4 @@ private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: Strin
     DisposableEffect(file) { onDispose { file?.delete() } }
     AlertDialog(onDismissRequest=close,title={Text(if(message.mime.contains("image/")) "Foto" else "Video")},text={Column(Modifier.fillMaxWidth()) { if(failure.isNotBlank()) Text(failure) else if(image!=null) Image(image!!,contentDescription="Foto chat",modifier=Modifier.fillMaxWidth().heightIn(max=420.dp),contentScale=ContentScale.Fit) else if(file!=null) AndroidView(factory={c->VideoView(c).apply { setVideoPath(file.absolutePath); val controller=android.widget.MediaController(c); controller.setAnchorView(this); setMediaController(controller); setOnPreparedListener { start() } } },modifier=Modifier.fillMaxWidth().height(300.dp)) else CircularProgressIndicator() }},confirmButton={TextButton(onClick=close){Text("Tutup")}})
 }
+
