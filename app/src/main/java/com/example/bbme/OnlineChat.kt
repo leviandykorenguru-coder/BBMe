@@ -390,7 +390,7 @@ private fun profilePhoto(context: Context, uri: Uri): String {
 private fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) null else runCatching { val bytes=Base64.decode(value,Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap() }.getOrNull()
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 private data class Account(val pin: String, val name: String, val token: String)
-private data class Peer(val pin: String, val name: String)
+private data class Peer(val pin: String, val name: String, val playing: String = "")
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
 private enum class TextSendState { SENDING, FAILED }
@@ -730,6 +730,21 @@ class BbmeNotificationService : Service() {
     override fun onDestroy() { BbmeAlerts.clearCall(this); BbmeAlerts.stop("ping"); BbmeAlerts.stop("message"); scope.cancel(); super.onDestroy() }
     override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
 }
+class PlaybackAccess : android.service.notification.NotificationListenerService()
+
+private fun currentTrack(context: Context): String {
+    val sessionManager = context.getSystemService(android.media.session.MediaSessionManager::class.java) ?: return ""
+    val listener = android.content.ComponentName(context, PlaybackAccess::class.java)
+    val playing = sessionManager.getActiveSessions(listener).firstOrNull {
+        it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
+    } ?: return ""
+    val info = playing.metadata ?: return ""
+    val title = info.getString(android.media.MediaMetadata.METADATA_KEY_TITLE).orEmpty()
+    if (title.isBlank()) return ""
+    val artist = info.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
+    return listOf(title, artist).filter { it.isNotBlank() }.joinToString(" — ").take(160)
+}
+
 class OnlineActivity : ComponentActivity() {
     override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) { BbmeNotify.start(this); BbmePush.register(this) } }
     override fun onPause() { BbmeNotify.visible=false; super.onPause() }
@@ -809,6 +824,28 @@ private fun OnlineRoot() {
             }
         }
     }
+    val playingPref = "share_playback_" + me?.pin.orEmpty()
+    var sharePlayback by remember(playingPref) { mutableStateOf(prefs.getBoolean(playingPref, false)) }
+    var playbackConsent by remember { mutableStateOf(false) }
+    LaunchedEffect(me?.token, sharePlayback) {
+        if (me == null || !sharePlayback) return@LaunchedEffect
+        var previous = ""
+        var publishedAt = 0L
+        while (true) {
+            if ((context as? Activity)?.hasWindowFocus() == true) {
+                val title = try { currentTrack(context) } catch (_: SecurityException) { "" }
+                val now = android.os.SystemClock.elapsedRealtime()
+                if (title != previous || (title.isNotEmpty() && now - publishedAt >= 60000L)) {
+                    try {
+                        request("/now-playing", me.token, JSONObject().put("title", title))
+                        previous = title
+                        publishedAt = now
+                    } catch (e: CancellationException) { throw e } catch (_: Exception) { }
+                }
+            }
+            delay(15000)
+        }
+    }
     fun visibleFor(p: String, m: OnlineMessage): Boolean =
         (m.sender == p || m.recipient == p) && m.id > (cleared[p] ?: 0L) && m.id !in hiddenMessages[p].orEmpty()
     var trustVersion by remember { mutableStateOf(0) }
@@ -865,7 +902,7 @@ private fun OnlineRoot() {
     suspend fun syncContacts(token: String) {
         for (batch in peers.map { it.pin }.chunked(100)) request("/contacts", token, JSONObject().put("pins", JSONArray(batch)))
         val arr = request("/contacts", token).getJSONArray("contacts")
-        for (i in 0 until arr.length()) { val j = arr.getJSONObject(i); val p = Peer(j.getString("pin"), j.getString("name")); val index = peers.indexOfFirst { it.pin == p.pin }; if (index == -1) peers.add(p) else peers[index] = p }
+        for (i in 0 until arr.length()) { val j = arr.getJSONObject(i); val p = Peer(j.getString("pin"), j.getString("name"), if (j.isNull("playing")) "" else j.getString("playing")); val index = peers.indexOfFirst { it.pin == p.pin }; if (index == -1) peers.add(p) else peers[index] = p }
         prefs.edit().putStringSet("peers", peers.map { it.pin + "|" + it.name }.toSet()).apply()
     }
     suspend fun sendOnline(target: String, body: String) {
@@ -1044,7 +1081,7 @@ private fun OnlineRoot() {
                                     Spacer(Modifier.width(12.dp))
                                     Column(Modifier.weight(1f)) {
                                         Text((if (p.pin in pinned) "📌 " else "") + p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (tab == 1) p.pin else last?.body?.let { if(it.startsWith("E2V1:")) "🔒 Pesan terenkripsi" else it } ?: "Mulai percakapan", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                                        Text(if (tab == 1) (if (p.playing.isBlank()) p.pin else "♪ " + p.playing) else last?.body?.let { if(it.startsWith("E2V1:")) "🔒 Pesan terenkripsi" else it } ?: "Mulai percakapan", color = Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
                                     }
                                     TextButton(onClick = { options = p }) { Text("⋮", fontSize = 23.sp) }
                                 }
@@ -1113,6 +1150,32 @@ private fun OnlineRoot() {
                         if (qr != null) Image(qr, contentDescription = "Barcode PIN saya", modifier = Modifier.size(180.dp))
                         Text("Minta teman memindai barcode ini untuk menambah kamu.", color = Color.Gray)
                         Button(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("BBMe PIN", me.pin)) }) { Text("Salin PIN") }
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Text("Bagikan Now Playing")
+                            Switch(checked = sharePlayback, onCheckedChange = { enable ->
+                                if (enable) playbackConsent = true else {
+                                    sharePlayback = false
+                                    prefs.edit().putBoolean(playingPref, false).apply()
+                                    scope.launch {
+                                        try { request("/now-playing", me.token, JSONObject().put("title", "")) }
+                                        catch (e: CancellationException) { throw e }
+                                        catch (_: Exception) { error = "Status sebelumnya akan kedaluwarsa dalam dua menit." }
+                                    }
+                                }
+                            })
+                        }
+                        if (playbackConsent) AlertDialog(
+                            onDismissRequest = { playbackConsent = false },
+                            title = { Text("Bagikan judul yang sedang diputar?") },
+                            text = { Text("Kontak yang saling menyimpan PIN dapat melihat judul dan artis saat BBMe terbuka. Android meminta akses notifikasi untuk membaca sesi media. Kamu bisa mematikannya kapan saja.") },
+                            confirmButton = { TextButton(onClick = {
+                                playbackConsent = false
+                                context.startActivity(Intent(android.provider.Settings.ACTION_NOTIFICATION_LISTENER_SETTINGS))
+                                sharePlayback = true
+                                prefs.edit().putBoolean(playingPref, true).apply()
+                            }) { Text("Lanjut ke izin Android") } },
+                            dismissButton = { TextButton(onClick = { playbackConsent = false }) { Text("Batal") } }
+                        )
                         OutlinedTextField(statusText, { statusText = it.take(100); prefs.edit().putString("status", statusText).apply() }, label = { Text("Status pribadi (lokal)") }, modifier = Modifier.fillMaxWidth())
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
