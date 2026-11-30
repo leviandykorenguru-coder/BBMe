@@ -4,6 +4,8 @@ begin;
 create sequence if not exists bbme_staging.chat_id_seq
   start with 1000000000000 maxvalue 9007199254740991;
 
+alter table bbme_staging.messages add column if not exists removed_id bigint;
+
 create or replace function public.bbme_chat(action text, actor text, args jsonb)
 returns jsonb
 language plpgsql
@@ -14,13 +16,14 @@ declare
   msg bbme_staging.messages;
   result jsonb;
   attachment text := coalesce(args->>'media', '');
+  ids bigint[];
   stamp bigint := floor(extract(epoch from clock_timestamp()) * 1000);
 begin
   case action
   when 'send' then
     -- Serialize allocation and commit order so clients can advance their cursor.
     perform pg_advisory_xact_lock(684857431);
-    insert into bbme_staging.messages
+    insert into bbme_staging.messages (id, sender, recipient, body, sent)
     values (nextval('bbme_staging.chat_id_seq'), actor, args->>'to', args->>'body', stamp)
     returning * into msg;
     if attachment <> '' then
@@ -31,6 +34,29 @@ begin
       return to_jsonb(msg) || jsonb_build_object('mime', args->>'mime');
     end if;
     return to_jsonb(msg);
+  when 'retract' then
+    select array_agg(distinct value::bigint) into ids
+    from jsonb_array_elements_text(args->'ids');
+    if cardinality(ids) is null or cardinality(ids) not between 1 and 100 then
+      raise exception 'Invalid message selection';
+    end if;
+    perform pg_advisory_xact_lock(684857431);
+    if exists (
+      select 1 from unnest(ids) chosen(id)
+      where not exists (
+        select 1 from bbme_staging.messages m
+        where m.sender = actor and m.recipient = args->>'peer'
+          and (m.removed_id = chosen.id or (m.id = chosen.id and m.removed_id is null))
+      )
+    ) then raise exception 'Messages are not eligible'; end if;
+    delete from bbme_staging.receipts where message_id = any(ids);
+    delete from bbme_staging.message_media_chunks where id = any(ids);
+    delete from bbme_staging.message_media where id = any(ids);
+    -- Publish each removal through the normal incremental message feed.
+    update bbme_staging.messages set removed_id = id,
+      id = nextval('bbme_staging.chat_id_seq'), body = 'Pesan telah dihapus'
+      where id = any(ids) and sender = actor and recipient = args->>'peer' and removed_id is null;
+    result := 'true'::jsonb;
   when 'list' then
     select coalesce(jsonb_agg(to_jsonb(q) order by q.id), '[]'::jsonb)
     into result from (
