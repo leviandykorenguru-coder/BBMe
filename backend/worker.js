@@ -275,6 +275,15 @@ export class Messenger {
           return reply({mime:row.mime,media:this.sql.exec('SELECT media FROM message_media_chunks WHERE id=? ORDER BY part',id).toArray().map(c=>c.media).join('')});
         }
       }
+      if (url.pathname === '/messages/retract' && req.method === 'POST') {
+        if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({error:'Penarikan pesan belum aktif'},503);
+        if (!Array.isArray(p.ids) || !p.ids.length || p.ids.length > 100 ||
+            !p.ids.every(id => Number.isSafeInteger(id) && id > 0) ||
+            typeof p.peer !== 'string' || !/^[0-9A-F]{12}$/.test(p.peer))
+          return reply({error:'Pilihan pesan tidak valid'},400);
+        await this.chat('retract', me.pin, {ids:p.ids, peer:p.peer});
+        return reply({ok:true});
+      }
       if(url.pathname==='/messages'&&req.method==='POST'){
         const to=String(p.to||'').toUpperCase(),body=typeof p.body==='string'?p.body.trim():'';
         if(!body||body.length>(body.startsWith('E2V1:')?24000:4000)||to===me.pin)return reply({error:'Invalid message'},400);
