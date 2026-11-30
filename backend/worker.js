@@ -49,6 +49,7 @@ export class Messenger {
     this.ctx=ctx;this.env=env;
     this.storage=ctx.storage;
     this.sql=ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS now_playing(pin TEXT PRIMARY KEY, title TEXT NOT NULL, expires INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS fcm_devices(pin TEXT PRIMARY KEY, session TEXT NOT NULL, token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
@@ -134,11 +135,20 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if (url.pathname === '/now-playing' && req.method === 'POST') {
+        if (typeof p.title !== 'string' || p.title.length > 160) return reply({error:'Judul tidak valid'},400);
+        const title = p.title.trim();
+        if (!title) this.sql.exec('DELETE FROM now_playing WHERE pin=?',me.pin);
+        else this.sql.exec('INSERT OR REPLACE INTO now_playing(pin,title,expires) VALUES (?,?,?)',me.pin,title,Date.now()+120000);
+        return reply({ok:true});
+      }
       if(url.pathname==='/push-token'&&req.method==='POST'){
         const session=await digest(token);
         if(p.action==='remove'){this.sql.exec('DELETE FROM fcm_devices WHERE pin=? AND session=?',me.pin,session);return reply({ok:true});}
         const device=typeof p.token==='string'?p.token:'';
         if(device.length<20||device.length>4096)return reply({error:'Invalid FCM token'},400);
+        const registered = this.sql.exec('SELECT session,token FROM fcm_devices WHERE pin=?',me.pin).toArray()[0];
+        if (registered?.token === device && registered.session === session) return reply({ok:true});
         this.storage.transactionSync(()=>{this.sql.exec('DELETE FROM fcm_devices WHERE token=?',device);this.sql.exec('INSERT OR REPLACE INTO fcm_devices VALUES (?,?,?,?)',me.pin,session,device,Date.now());});
         return reply({ok:true});
       }
@@ -222,7 +232,7 @@ export class Messenger {
         }
       }
       if(url.pathname==='/contacts'){
-        if(req.method==='GET')return reply({contacts:this.sql.exec('SELECT u.pin,u.name FROM contacts c JOIN users u ON u.pin=c.peer WHERE c.owner=?',me.pin).toArray()});
+        if(req.method==='GET')return reply({contacts:this.sql.exec('SELECT u.pin,u.name, np.title AS playing FROM contacts c JOIN users u ON u.pin=c.peer LEFT JOIN now_playing np ON np.pin=u.pin AND np.expires>? AND EXISTS(SELECT 1 FROM contacts acl WHERE acl.owner=u.pin AND acl.peer=c.owner) WHERE c.owner=?',Date.now(),me.pin).toArray()});
         if(req.method==='POST'){
           const pins=Array.isArray(p.pins)?p.pins.slice(0,100):[];
           for(const pin of pins)if(typeof pin==='string'&&pin!==me.pin&&/^[0-9A-F]{12}$/.test(pin)&&this.sql.exec('SELECT pin FROM users WHERE pin=?',pin).toArray().length)this.sql.exec('INSERT OR IGNORE INTO contacts VALUES (?,?)',me.pin,pin);
@@ -239,6 +249,7 @@ export class Messenger {
         this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE author=?)',pin);
         this.sql.exec('DELETE FROM stories WHERE author=?',pin);
         this.sql.exec('DELETE FROM avatars WHERE pin=?',pin);
+        this.sql.exec('DELETE FROM now_playing WHERE pin=?',pin);
         this.sql.exec("DELETE FROM calls WHERE caller=? OR callee=?",pin,pin);
         this.sql.exec('DELETE FROM credentials WHERE pin=?',pin);
         this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
