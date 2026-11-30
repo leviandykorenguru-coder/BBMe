@@ -219,6 +219,7 @@ export class Messenger {
         if(req.method==='POST'){
           const media=typeof p.media==='string'?p.media:'';
           if(media.length>500000 || (media && (!/^[A-Za-z0-9+/]+={0,2}$/.test(media)||!media.startsWith('/9j/'))))return reply({error:'Foto profil tidak valid'},400);
+          if (this.env.SUPABASE_SERVICE_ROLE_KEY) return reply(await this.chat('avatar-put',me.pin,{media}));
           const updated=Date.now();
           this.sql.exec('INSERT INTO avatars VALUES (?,?,?) ON CONFLICT(pin) DO UPDATE SET media=excluded.media,updated=excluded.updated',me.pin,media,updated);
           return reply({ok:true,updated});
@@ -226,7 +227,9 @@ export class Messenger {
         if(req.method==='GET'){
           const pin=String(url.searchParams.get('pin')||me.pin).toUpperCase();
           if(pin!==me.pin&&!this.sql.exec('SELECT 1 FROM contacts WHERE owner=? AND peer=? UNION ALL SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1',me.pin,pin,me.pin,pin,pin,me.pin).toArray().length && !(this.env.SUPABASE_SERVICE_ROLE_KEY && (await this.chat('peers', me.pin)).includes(pin)))return reply({error:'Kontak tidak ditemukan'},404);
-          const row=this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0};
+          const remote = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('avatar-get',me.pin,{pin}) : null;
+          // Keep existing profile photos visible until they are reconciled; an explicit blank remote photo wins.
+          const row=remote || this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0};
           if(url.searchParams.has('since')&&Number(url.searchParams.get('since'))===row.updated)return reply({updated:row.updated,unchanged:true});
           return reply(row);
         }
@@ -341,6 +344,12 @@ export class Messenger {
         if(req.method==='POST'){
           const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||'');
           if(!body&&!media||media.length>11184812||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
+          if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
+            const existing = await this.chat('story-list',me.pin,{});
+            const legacyCount = this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=? AND created>?',me.pin,cutoff).toArray()[0].n;
+            if (existing.filter(item=>item.author===me.pin).length+legacyCount>=5) return reply({error:'Maximum 5 stories per day'},429);
+            return reply(await this.chat('story-send',me.pin,{body,mime,media}),201);
+          }
           if(this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=?',me.pin).toArray()[0].n>=5)return reply({error:'Maximum 5 stories per day'},429);
           const item=this.storage.transactionSync(()=>{const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created) VALUES (?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'','',Date.now()).toArray()[0];for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO story_chunks VALUES (?,?,?)',item.id,i/500000,media.slice(i,i+500000));return item;});return reply(item,201);
         }
@@ -348,8 +357,22 @@ export class Messenger {
           const peers = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('peers', me.pin) : [];
           const visibility='(s.author=? OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
+          const legacyPeers = this.sql.exec('SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender FROM messages WHERE recipient=?',me.pin,me.pin).toArray().map(row=>row.peer);
+          if (this.env.SUPABASE_SERVICE_ROLE_KEY && id) {
+            if (!Number.isSafeInteger(id) || id<1) return reply({error:'Story not found'},404);
+            const remote=await this.chat('story-media',me.pin,{id,legacyPeers});
+            if(remote)return reply(remote);
+          }
           if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
-          return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()});
+          const legacy=this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray();
+          if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({stories:legacy});
+          const remote=await this.chat('story-list',me.pin,{legacyPeers});
+          const merged=new Map(legacy.map(item=>[item.id,item]));
+          for(const item of remote){
+            const author=this.sql.exec('SELECT name FROM users WHERE pin=?',item.author).toArray()[0];
+            if(author)merged.set(item.id,{...item,name:author.name});
+          }
+          return reply({stories:[...merged.values()].sort((a,b)=>b.created-a.created || b.id-a.id).slice(0,100)});
         }
       }
       // WebRTC signaling: offer/answer SDP are shared only between the two PINs.
