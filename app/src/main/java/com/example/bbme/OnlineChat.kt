@@ -347,6 +347,8 @@ private data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String)
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
+private enum class TextSendState { SENDING, FAILED }
+
 private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String, val mime: String = "")
 
 private suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
@@ -1118,10 +1120,12 @@ private fun OnlineRoot() {
                 val selectionKey = "hidden_messages_${me.pin}_${p.pin}"
                 var selectedIds by remember(selectionKey) { mutableStateOf(emptySet<Long>()) }
                 var confirmHide by remember(selectionKey) { mutableStateOf(false) }
+                var textSendState by remember(selectionKey) { mutableStateOf<TextSendState?>(null) }
+                var outgoingDraft by remember(selectionKey) { mutableStateOf("") }
                 BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
                 if (confirmHide) AlertDialog(
                     onDismissRequest = { confirmHide = false },
-                    title = { Text("Hapus dari tampilan chat?") },
+                    title = { Text("Hapus ${selectedIds.size} pesan?") },
                     text = { Text("${selectedIds.size} pesan akan disembunyikan pada perangkat ini.") },
                     confirmButton = {
                         TextButton(onClick = {
@@ -1129,13 +1133,13 @@ private fun OnlineRoot() {
                             clearPrefs.edit().putStringSet(selectionKey, hiddenMessages[p.pin].orEmpty().map { it.toString() }.toSet()).apply()
                             selectedIds = emptySet()
                             confirmHide = false
-                        }) { Text("Hapus") }
+                        }) { Text("Hapus untuk saya") }
                     },
                     dismissButton = { TextButton(onClick = { confirmHide = false }) { Text("Batal") } }
                 )
                 if (selectedIds.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
                     TextButton(onClick = { selectedIds = emptySet() }) { Text("Batal") }
-                    Text("${selectedIds.size} dipilih", modifier = Modifier.weight(1f))
+                    Text("${selectedIds.size} pesan dipilih", modifier = Modifier.weight(1f))
                     TextButton(onClick = { confirmHide = true }) { Text("Hapus") }
                 }
                 var selectedMessage by remember(p.pin) { mutableStateOf<OnlineMessage?>(null) }
@@ -1194,16 +1198,36 @@ private fun OnlineRoot() {
                             if(!mine) { ClassicAvatar(p.name, 30, avatarPhotos[p.pin]); Spacer(Modifier.width(6.dp)) }
                             Column(Modifier.weight(1f, fill = false).widthIn(max = 290.dp).background(if (mine) Color(0xFFD4EEF9) else Color.White, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp)).padding(12.dp)) {
                                 Text(if (mine) me.name else p.name, fontSize = 11.sp, color = ClassicBlue, fontWeight = FontWeight.Bold)
-                                if(m.mime.isNotBlank()) { TextButton(onClick={if (selectedIds.isEmpty()) selectedMessage=m else toggleSelection()}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") }; Text(if(m.mime.startsWith("e2:")) "🔒 Lampiran terenkripsi" else "Lampiran lama • tanpa E2EE",fontSize=10.sp,color=Color.Gray) } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
+                                if(m.mime.isNotBlank()) { TextButton(onClick={if (selectedIds.isEmpty()) selectedMessage=m else toggleSelection()}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") } } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
                                     val plain by produceState("🔒 Membuka pesan…",m.body,trustVersion,me.pin) { value=withContext(Dispatchers.IO){runCatching { String(ChatCrypto.decrypt(context,me.pin,m.sender,m.recipient,"text",m.body.removePrefix("E2V1:")),Charsets.UTF_8) }.getOrDefault("🔒 Pesan terkunci / kunci tidak cocok")} }
                                     Text(plain)
-                                } else { Text(m.body); Text("Tanpa E2EE",fontSize=10.sp,color=Color.Gray) }
+                                } else Text(m.body)
                                 if (mine) {
                                     val state = receipts[m.id] ?: 0
-                                    Text(when(state) { 2 -> "R"; 1 -> "D"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End).semantics { contentDescription = when(state) { 2 -> "Dibaca"; 1 -> "Diterima"; else -> "Terkirim ke server" } })
+                                    Text(when(state) { 2 -> "R"; 1 -> "D"; else -> "✓" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End).semantics { contentDescription = when(state) { 2 -> "Dibaca"; 1 -> "Diterima"; else -> "Terkirim ke server" } })
                                 }
                             }
                             if(mine) { Spacer(Modifier.width(6.dp)); ClassicAvatar(me.name, 30, avatarPhotos[me.pin]) }
+                        }
+                    }
+                }
+                textSendState?.let { state ->
+                    val failed = state == TextSendState.FAILED
+                    Row(
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 4.dp),
+                        horizontalArrangement = Arrangement.End,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(outgoingDraft, Modifier.weight(1f, fill = false), maxLines = 2)
+                        Spacer(Modifier.width(8.dp))
+                        if (failed) {
+                            Text("!", color = MaterialTheme.colorScheme.error, modifier = Modifier.semantics {
+                                contentDescription = "Gagal dikirim"
+                            })
+                        } else {
+                            CircularProgressIndicator(Modifier.size(14.dp).semantics {
+                                contentDescription = "Sedang mengirim"
+                            }, strokeWidth = 2.dp)
                         }
                     }
                 }
@@ -1221,10 +1245,25 @@ private fun OnlineRoot() {
                     OutlinedTextField(draft, { draft = it.take(4000) }, modifier = Modifier.weight(1f), placeholder = { Text("Tulis pesan...") }, maxLines = 4)
                     Spacer(Modifier.width(8.dp))
                     Button(enabled = !busy && draft.isNotBlank(), onClick = {
-                        val body = draft.trim(); busy = true; error = ""
+                        val body = draft.trim()
+                        busy = true
+                        error = ""
+                        outgoingDraft = body
+                        textSendState = TextSendState.SENDING
                         scope.launch {
-                            try { sendOnline(p.pin,body); if (active?.pin == p.pin && draft.trim() == body) draft = "" }
-                            catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Pesan belum terkirim" } finally { busy = false }
+                            try {
+                                sendOnline(p.pin, body)
+                                textSendState = null
+                                if (active?.pin == p.pin && draft.trim() == body) draft = ""
+                            } catch (e: CancellationException) {
+                                textSendState = null
+                                throw e
+                            } catch (e: Exception) {
+                                textSendState = TextSendState.FAILED
+                                error = e.message ?: "Pesan belum terkirim"
+                            } finally {
+                                busy = false
+                            }
                         }
                     }) { Text("Kirim") }
                 }
