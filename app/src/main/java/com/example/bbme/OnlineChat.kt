@@ -55,6 +55,8 @@ import androidx.activity.compose.setContent
 import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.PasswordVisualTransformation
@@ -239,7 +241,7 @@ private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
             listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan broadcast", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
         }
         AboutSection("Keamanan & Privasi") {
-            Text("Komunikasi ke server menggunakan HTTPS. E2EE beta untuk chat dan lampiran setelah verifikasi kontak.", fontSize = 14.sp)
+            Text("Komunikasi ke server menggunakan HTTPS. E2EE untuk chat dan lampiran setelah verifikasi kontak.", fontSize = 14.sp)
             Text("Story, PING, panggilan dan pesan lama belum termasuk E2EE. Kunci chat tersimpan di perangkat; jangan hapus data aplikasi tanpa memahami risiko kehilangan kunci.", color = ClassicMuted, fontSize = 13.sp)
         }
         AboutSection("Kelebihan dan Batasan") {
@@ -738,7 +740,17 @@ private fun OnlineRoot() {
         permissionLauncher.launch(if (spec.mode == "video") arrayOf(Manifest.permission.RECORD_AUDIO, Manifest.permission.CAMERA) else arrayOf(Manifest.permission.RECORD_AUDIO))
     }
     val scope = rememberCoroutineScope()
-    val me = account; val clearPrefs = remember { context.getSharedPreferences("bbme_cleared_chats", Context.MODE_PRIVATE) }; val cleared = remember(me?.pin) { mutableStateMapOf<String,Long>().apply { val prefix = (me?.pin ?: "") + "_"; clearPrefs.all.forEach { (k,v) -> if(k.startsWith(prefix) && v is Long) put(k.removePrefix(prefix),v) } } }; fun visibleFor(p: String, m: OnlineMessage): Boolean = (m.sender == p || m.recipient == p) && m.id > (cleared[p] ?: 0L)
+    val me = account; val clearPrefs = remember { context.getSharedPreferences("bbme_cleared_chats", Context.MODE_PRIVATE) }; val cleared = remember(me?.pin) { mutableStateMapOf<String,Long>().apply { val prefix = (me?.pin ?: "") + "_"; clearPrefs.all.forEach { (k,v) -> if(k.startsWith(prefix) && v is Long) put(k.removePrefix(prefix),v) } } };
+    val hiddenMessages = remember(me?.pin) {
+        val prefix = "hidden_messages_${me?.pin}_"
+        mutableStateMapOf<String, Set<Long>>().apply {
+            clearPrefs.all.keys.filter { it.startsWith(prefix) }.forEach { key ->
+                put(key.removePrefix(prefix), clearPrefs.getStringSet(key, emptySet()).orEmpty().mapNotNull { it.toLongOrNull() }.toSet())
+            }
+        }
+    }
+    fun visibleFor(p: String, m: OnlineMessage): Boolean =
+        (m.sender == p || m.recipient == p) && m.id > (cleared[p] ?: 0L) && m.id !in hiddenMessages[p].orEmpty()
     var trustVersion by remember { mutableStateOf(0) }
     LaunchedEffect(me?.token) { if(me!=null) try { ChatCrypto.publish(me) } catch(e:CancellationException){throw e} catch(_:Exception){} }
     val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -1014,7 +1026,7 @@ private fun OnlineRoot() {
                         Text("Notifikasi panggilan dapat masuk di latar belakang melalui FCM; ketuk untuk menerima.", color = Color.Gray)
                         HorizontalDivider()
                         Text("PRIVASI", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
-                        Text("E2EE beta untuk chat dan lampiran setelah verifikasi kontak. Story, PING, panggilan dan pesan lama belum termasuk. Kunci hanya di perangkat; jangan hapus data aplikasi.", color = Color.Gray)
+                        Text("E2EE untuk chat dan lampiran setelah verifikasi kontak. Story, PING, panggilan dan pesan lama belum termasuk. Kunci hanya di perangkat; jangan hapus data aplikasi.", color = Color.Gray)
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun", color = Color.Red) }
                         HorizontalDivider()
                         TextButton(onClick = { tab = 6 }) { Text("Tentang BBMe  ›") }
@@ -1099,10 +1111,33 @@ private fun OnlineRoot() {
                 var safetyCode by remember(p.pin) { mutableStateOf("") }
                 var compareCode by remember(p.pin) { mutableStateOf("") }
                 var verificationError by remember(p.pin) { mutableStateOf("") }
-                val trusted = remember(p.pin,trustVersion) { ChatCrypto.trusted(context,me.pin,p.pin)!=null }
-                TextButton(onClick={ verification=true; remoteKey=""; safetyCode=""; compareCode=""; verificationError=""; scope.launch { try { ChatCrypto.publish(me); val key=request("/encryption-key?pin="+p.pin,me.token).getString("pub"); safetyCode=withContext(Dispatchers.IO){ChatCrypto.fingerprint(me.pin,p.pin,key)}; remoteKey=key } catch(e:CancellationException){throw e} catch(e:Exception){verificationError=e.message ?: "Verifikasi gagal"} } }) { Text(if(trusted) "🔒 Kunci kontak tersimpan • cek kode" else "🔐 Verifikasi keamanan kontak") }
-                if(verification) AlertDialog(onDismissRequest={verification=false},title={Text("Verifikasi E2EE beta")},text={Column(Modifier.verticalScroll(rememberScrollState())) { Text("Bandingkan kode 64 karakter dengan teman melalui tatap muka atau jalur lain yang tepercaya. Jangan gunakan chat BBMe ini untuk membandingkan."); Text(safetyCode.chunked(8).joinToString(" "),fontWeight=FontWeight.Bold); OutlinedTextField(compareCode,{compareCode=it.uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(64)},label={Text("Kode dari HP teman")}); if(verificationError.isNotBlank()) Text(verificationError,color=Color.Red) }},confirmButton={TextButton(enabled=remoteKey.isNotBlank() && compareCode==safetyCode,onClick={ChatCrypto.verify(context,me.pin,p.pin,remoteKey);trustVersion++;verification=false}){Text("Kode cocok • verifikasi")}},dismissButton={TextButton(onClick={verification=false}){Text("Batal")}})
-                if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88, avatarPhotos[p.pin]); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = { TextButton(onClick = { peerCard = false }) { Text("Tutup") } })
+                if(verification) AlertDialog(onDismissRequest={verification=false},title={Text("Verifikasi E2EE")},text={Column(Modifier.verticalScroll(rememberScrollState())) { Text("Bandingkan kode 64 karakter dengan teman melalui tatap muka atau jalur lain yang tepercaya. Jangan gunakan chat BBMe ini untuk membandingkan."); Text(safetyCode.chunked(8).joinToString(" "),fontWeight=FontWeight.Bold); OutlinedTextField(compareCode,{compareCode=it.uppercase().filter { c -> c in '0'..'9' || c in 'A'..'F' }.take(64)},label={Text("Kode dari HP teman")}); if(verificationError.isNotBlank()) Text(verificationError,color=Color.Red) }},confirmButton={TextButton(enabled=remoteKey.isNotBlank() && compareCode==safetyCode,onClick={ChatCrypto.verify(context,me.pin,p.pin,remoteKey);trustVersion++;verification=false}){Text("Kode cocok • verifikasi")}},dismissButton={TextButton(onClick={verification=false}){Text("Batal")}})
+                if (peerCard) AlertDialog(onDismissRequest = { peerCard = false }, title = { Text("Kontak BBMe") }, text = { Column(horizontalAlignment = Alignment.CenterHorizontally, modifier = Modifier.fillMaxWidth()) { ClassicAvatar(p.name, 88, avatarPhotos[p.pin]); Spacer(Modifier.height(12.dp)); Text(p.name, fontWeight = FontWeight.Bold, fontSize = 20.sp); Text(p.pin, color = ClassicBlue, fontSize = 22.sp) } }, confirmButton = { TextButton(onClick = { val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager; cm.setPrimaryClip(android.content.ClipData.newPlainText("PIN", p.pin)); peerCard = false }) { Text("Salin PIN") } }, dismissButton = {
+                    TextButton(onClick={ peerCard=false; verification=true; remoteKey=""; safetyCode=""; compareCode=""; verificationError=""; scope.launch { try { ChatCrypto.publish(me); val key=request("/encryption-key?pin="+p.pin,me.token).getString("pub"); safetyCode=withContext(Dispatchers.IO){ChatCrypto.fingerprint(me.pin,p.pin,key)}; remoteKey=key } catch(e:CancellationException){throw e} catch(e:Exception){verificationError=e.message ?: "Verifikasi gagal"} } }) { Text("Verifikasi keamanan") }
+                })
+                val selectionKey = "hidden_messages_${me.pin}_${p.pin}"
+                var selectedIds by remember(selectionKey) { mutableStateOf(emptySet<Long>()) }
+                var confirmHide by remember(selectionKey) { mutableStateOf(false) }
+                BackHandler(enabled = selectedIds.isNotEmpty()) { selectedIds = emptySet() }
+                if (confirmHide) AlertDialog(
+                    onDismissRequest = { confirmHide = false },
+                    title = { Text("Hapus dari tampilan chat?") },
+                    text = { Text("${selectedIds.size} pesan akan disembunyikan pada perangkat ini.") },
+                    confirmButton = {
+                        TextButton(onClick = {
+                            hiddenMessages[p.pin] = hiddenMessages[p.pin].orEmpty() + selectedIds
+                            clearPrefs.edit().putStringSet(selectionKey, hiddenMessages[p.pin].orEmpty().map { it.toString() }.toSet()).apply()
+                            selectedIds = emptySet()
+                            confirmHide = false
+                        }) { Text("Hapus") }
+                    },
+                    dismissButton = { TextButton(onClick = { confirmHide = false }) { Text("Batal") } }
+                )
+                if (selectedIds.isNotEmpty()) Row(verticalAlignment = Alignment.CenterVertically) {
+                    TextButton(onClick = { selectedIds = emptySet() }) { Text("Batal") }
+                    Text("${selectedIds.size} dipilih", modifier = Modifier.weight(1f))
+                    TextButton(onClick = { confirmHide = true }) { Text("Hapus") }
+                }
                 var selectedMessage by remember(p.pin) { mutableStateOf<OnlineMessage?>(null) }
                 var mediaBusy by remember(p.pin) { mutableStateOf(false) }
                 val attachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1137,17 +1172,29 @@ private fun OnlineRoot() {
                 LazyColumn(Modifier.weight(1f).fillMaxWidth(), state = listState, contentPadding = PaddingValues(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     items(thread, key = { it.id }) { m ->
                         val mine = m.sender == me.pin
-                        Row(Modifier.fillMaxWidth(), horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
+                        val selected = m.id in selectedIds
+                        fun toggleSelection() {
+                            selectedIds = if (selected) selectedIds - m.id else selectedIds + m.id
+                        }
+                        @OptIn(ExperimentalFoundationApi::class)
+                        val messageRow = Modifier.fillMaxWidth()
+                            .background(if (selected) Color(0xFFBAE1F5) else Color.Transparent)
+                            .combinedClickable(
+                                onClick = { if (selectedIds.isNotEmpty()) toggleSelection() },
+                                onLongClickLabel = "Pilih pesan",
+                                onLongClick = { toggleSelection() }
+                            )
+                        Row(messageRow, horizontalArrangement = if (mine) Arrangement.End else Arrangement.Start, verticalAlignment = Alignment.Bottom) {
                             if(!mine) { ClassicAvatar(p.name, 30, avatarPhotos[p.pin]); Spacer(Modifier.width(6.dp)) }
                             Column(Modifier.weight(1f, fill = false).widthIn(max = 290.dp).background(if (mine) Color(0xFFD4EEF9) else Color.White, RoundedCornerShape(topStart = 16.dp, topEnd = 16.dp, bottomStart = if (mine) 16.dp else 4.dp, bottomEnd = if (mine) 4.dp else 16.dp)).padding(12.dp)) {
                                 Text(if (mine) me.name else p.name, fontSize = 11.sp, color = ClassicBlue, fontWeight = FontWeight.Bold)
-                                if(m.mime.isNotBlank()) { TextButton(onClick={selectedMessage=m}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") }; Text(if(m.mime.startsWith("e2:")) "🔒 Lampiran terenkripsi" else "Lampiran lama • tanpa E2EE",fontSize=10.sp,color=Color.Gray) } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
+                                if(m.mime.isNotBlank()) { TextButton(onClick={if (selectedIds.isEmpty()) selectedMessage=m else toggleSelection()}) { Text(if(m.mime.contains("image/")) "📷 Lihat foto" else "▶ Putar video") }; Text(if(m.mime.startsWith("e2:")) "🔒 Lampiran terenkripsi" else "Lampiran lama • tanpa E2EE",fontSize=10.sp,color=Color.Gray) } else if (m.body == "PING!") Text("⚡ PING!", color = Color(0xFF1675C1), fontWeight = FontWeight.Bold) else if(m.body.startsWith("E2V1:")) {
                                     val plain by produceState("🔒 Membuka pesan…",m.body,trustVersion,me.pin) { value=withContext(Dispatchers.IO){runCatching { String(ChatCrypto.decrypt(context,me.pin,m.sender,m.recipient,"text",m.body.removePrefix("E2V1:")),Charsets.UTF_8) }.getOrDefault("🔒 Pesan terkunci / kunci tidak cocok")} }
-                                    Text(plain); Text("E2EE beta",fontSize=10.sp,color=Color.Gray)
+                                    Text(plain)
                                 } else { Text(m.body); Text("Tanpa E2EE",fontSize=10.sp,color=Color.Gray) }
                                 if (mine) {
                                     val state = receipts[m.id] ?: 0
-                                    Text(when(state) { 2 -> "✓✓"; 1 -> "✓"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End))
+                                    Text(when(state) { 2 -> "R"; 1 -> "D"; else -> "Terkirim ke server" }, fontSize = 12.sp, color = if (state == 2) Color(0xFF16813B) else Color(0xFF737373), modifier = Modifier.align(Alignment.End).semantics { contentDescription = when(state) { 2 -> "Dibaca"; 1 -> "Diterima"; else -> "Terkirim ke server" } })
                                 }
                             }
                             if(mine) { Spacer(Modifier.width(6.dp)); ClassicAvatar(me.name, 30, avatarPhotos[me.pin]) }
