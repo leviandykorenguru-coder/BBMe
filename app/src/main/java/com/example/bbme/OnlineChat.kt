@@ -1140,19 +1140,25 @@ private fun OnlineRoot() {
                 }
                 var selectedMessage by remember(p.pin) { mutableStateOf<OnlineMessage?>(null) }
                 var mediaBusy by remember(p.pin) { mutableStateOf(false) }
+                var pendingAttachment by remember(p.pin) { mutableStateOf<android.net.Uri?>(null) }
                 val attachment = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
-                    if(uri!=null) scope.launch {
-                        mediaBusy=true; error=""
-                        try {
-                            ChatCrypto.checked(context,me,p.pin)
-                            val payload=withContext(Dispatchers.IO) {
-                                val mime=context.contentResolver.getType(uri).orEmpty()
-                                require(mime in listOf("image/jpeg","image/png","image/webp","video/mp4")) { "Pilih JPG, PNG, WebP atau MP4" }
-                                val data=context.contentResolver.openInputStream(uri)?.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192); while(true) { val n=input.read(buffer); if(n<0) break; require(out.size()+n<=8388608) { "Media maksimal 8 MB" }; out.write(buffer,0,n) }; out.toByteArray() } ?: error("File gagal dibaca")
-                                JSONObject().put("to",p.pin).put("mime","e2:"+mime).put("media",ChatCrypto.encrypt(context,me.pin,p.pin,"media:"+mime,data))
-                            }
-                            val j=request("/message-media",me.token,payload); val m=OnlineMessage(j.getLong("id"),j.getString("sender"),j.getString("recipient"),j.getString("body"),j.getString("mime")); if(messages.none { it.id==m.id }) messages.add(m)
-                        } catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message ?: "Lampiran gagal terkirim" } finally { mediaBusy=false }
+                    pendingAttachment = uri
+                }
+                pendingAttachment?.let { uri ->
+                    val mime = remember(uri) { context.contentResolver.getType(uri).orEmpty() }
+                    OutgoingAttachmentDialog(uri, mime, p.name, onCancel = { pendingAttachment = null }) {
+                        pendingAttachment = null
+                        scope.launch {
+                            mediaBusy=true; error=""
+                            try {
+                                ChatCrypto.checked(context,me,p.pin)
+                                val payload=withContext(Dispatchers.IO) {
+                                    val data=context.contentResolver.openInputStream(uri)?.use { input -> val out=java.io.ByteArrayOutputStream(); val buffer=ByteArray(8192); while(true) { val n=input.read(buffer); if(n<0) break; require(out.size()+n<=8388608) { "Media maksimal 8 MB" }; out.write(buffer,0,n) }; out.toByteArray() } ?: error("File gagal dibaca")
+                                    JSONObject().put("to",p.pin).put("mime","e2:"+mime).put("media",ChatCrypto.encrypt(context,me.pin,p.pin,"media:"+mime,data))
+                                }
+                                val j=request("/message-media",me.token,payload); val m=OnlineMessage(j.getLong("id"),j.getString("sender"),j.getString("recipient"),j.getString("body"),j.getString("mime")); if(messages.none { it.id==m.id }) messages.add(m)
+                            } catch(e:CancellationException) { throw e } catch(e:Exception) { error=e.message ?: "Lampiran gagal terkirim" } finally { mediaBusy=false }
+                        }
                     }
                 }
                 selectedMessage?.let { item -> ChatMediaDialog(item,me.token,me.pin) { selectedMessage=null } }
@@ -1442,6 +1448,88 @@ while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stop
  }catch(e){if(stopped)return;const msg=(e.name?e.name+': ':'')+(e.message||String(e));const retry=!mediaReady;stopMedia();status.textContent=retry?'Mikrofon/kamera gagal: '+msg+'. Periksa izin, akses mikrofon sistem, dan tutup aplikasi lain yang memakai audio.':'Panggilan gagal: '+msg;if(retry){start.disabled=false;start.style.display='inline-block';start.textContent='Coba lagi'}else if(callId)try{await api('/call',{id:callId,action:'end'})}catch(_){}}finally{busy=false}}
 </script></body></html>
 """.trimIndent()
+
+@Composable
+private fun OutgoingAttachmentDialog(
+    uri: android.net.Uri,
+    mime: String,
+    recipient: String,
+    onCancel: () -> Unit,
+    onSend: () -> Unit
+) {
+    val context = LocalContext.current
+    val video = mime == "video/mp4"
+    val supported = video || mime in listOf("image/jpeg", "image/png", "image/webp")
+    var image by remember(uri) { mutableStateOf<ImageBitmap?>(null) }
+    var videoReady by remember(uri) { mutableStateOf(false) }
+    var failure by remember(uri) {
+        mutableStateOf(if (supported) "" else "Pilih JPG, PNG, WebP atau MP4.")
+    }
+
+    LaunchedEffect(uri, mime) {
+        if (supported && !video) {
+            try {
+                image = withContext(Dispatchers.IO) {
+                    val resolver = context.contentResolver
+                    val options = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                    var sample = 1
+                    while (maxOf(options.outWidth, options.outHeight) / sample > 1600) sample *= 2
+                    options.inJustDecodeBounds = false
+                    options.inSampleSize = sample
+                    resolver.openInputStream(uri)?.use { BitmapFactory.decodeStream(it, null, options) }
+                        ?.asImageBitmap() ?: error("Foto tidak dapat dibuka.")
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                failure = "Foto tidak dapat dibuka."
+            }
+        }
+    }
+
+    AlertDialog(
+        onDismissRequest = onCancel,
+        title = { Text("Kirim ke $recipient") },
+        text = {
+            val preview = image
+            when {
+                failure.isNotEmpty() -> Text(failure)
+                video -> AndroidView(
+                    factory = { viewContext ->
+                        VideoView(viewContext).apply {
+                            val controller = android.widget.MediaController(viewContext)
+                            controller.setAnchorView(this)
+                            setMediaController(controller)
+                            setOnPreparedListener { videoReady = true; seekTo(1) }
+                            setOnErrorListener { _, _, _ ->
+                                failure = "Video tidak dapat dibuka."
+                                true
+                            }
+                            setVideoURI(uri)
+                        }
+                    },
+                    onRelease = { it.stopPlayback() },
+                    modifier = Modifier.fillMaxWidth().height(240.dp)
+                )
+                preview != null -> Image(
+                    preview,
+                    contentDescription = "Pratinjau foto",
+                    modifier = Modifier.fillMaxWidth().heightIn(max = 320.dp),
+                    contentScale = ContentScale.Fit
+                )
+                else -> CircularProgressIndicator()
+            }
+        },
+        dismissButton = { TextButton(onClick = onCancel) { Text("Batal") } },
+        confirmButton = {
+            TextButton(
+                enabled = failure.isEmpty() && (image != null || videoReady),
+                onClick = onSend
+            ) { Text("Kirim") }
+        }
+    )
+}
 
 @Composable
 private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: String, close: () -> Unit) {
