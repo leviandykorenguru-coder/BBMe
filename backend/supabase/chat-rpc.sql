@@ -14,12 +14,54 @@ set search_path = pg_catalog
 as $$
 declare
   msg bbme_staging.messages;
+  story bbme_staging.stories;
   result jsonb;
   attachment text := coalesce(args->>'media', '');
   ids bigint[];
   stamp bigint := floor(extract(epoch from clock_timestamp()) * 1000);
 begin
   case action
+  when 'capabilities' then
+    return jsonb_build_object('version', 2, 'media', true, 'retract', true);
+  when 'avatar-put' then
+    insert into bbme_staging.avatars(pin, media, updated) values (actor, attachment, stamp)
+      on conflict(pin) do update set media=excluded.media, updated=excluded.updated;
+    return jsonb_build_object('ok', true, 'updated', stamp);
+  when 'avatar-get' then
+    -- The Worker checks contact visibility before requesting this PIN.
+    select jsonb_build_object('media', media, 'updated', updated) into result
+      from bbme_staging.avatars where pin=args->>'pin';
+  when 'story-send' then
+    perform pg_advisory_xact_lock(684857431);
+    if (select count(*) from bbme_staging.stories where author=actor and created>stamp-86400000) >= 5 then
+      raise exception 'Maximum 5 stories per day';
+    end if;
+    insert into bbme_staging.stories(id,author,body,mime,media,created)
+      values(nextval('bbme_staging.chat_id_seq'), actor, args->>'body',
+        case when attachment<>'' then args->>'mime' else '' end, '', stamp) returning * into story;
+    if attachment<>'' then
+      insert into bbme_staging.story_chunks(story_id,part,media)
+        select story.id, part, substr(attachment,part*500000+1,500000)
+        from generate_series(0,(length(attachment)-1)/500000) as g(part);
+    end if;
+    return jsonb_build_object('id', story.id, 'created', story.created);
+  when 'story-list', 'story-media' then
+    -- Legacy conversation peers come from the authenticated Worker, never the APK.
+    select coalesce(jsonb_agg(to_jsonb(q) order by q.created desc), '[]'::jsonb) into result from (
+      select s.id,s.author,s.body,s.mime,s.created from bbme_staging.stories s
+      where s.created>stamp-86400000 and (s.author=actor
+        or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
+        or exists(select 1 from bbme_staging.messages m
+          where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))
+        and (action='story-list' or s.id=(args->>'id')::bigint)
+      order by s.created desc,s.id desc limit 100
+    ) q;
+    if action='story-media' then
+      if jsonb_array_length(result)=0 then return 'null'::jsonb; end if;
+      select jsonb_build_object('mime',s.mime,'media',case when s.media<>'' then s.media else
+        coalesce((select string_agg(c.media,'' order by c.part) from bbme_staging.story_chunks c where c.story_id=s.id),'') end)
+        into result from bbme_staging.stories s where s.id=(result->0->>'id')::bigint;
+    end if;
   when 'send' then
     -- Serialize allocation and commit order so clients can advance their cursor.
     perform pg_advisory_xact_lock(684857431);
@@ -105,6 +147,10 @@ begin
     delete from bbme_staging.message_media where id in
       (select id from bbme_staging.messages where actor in (sender, recipient));
     delete from bbme_staging.messages where actor in (sender, recipient);
+    delete from bbme_staging.story_chunks where story_id in
+      (select id from bbme_staging.stories where author=actor);
+    delete from bbme_staging.stories where author=actor;
+    delete from bbme_staging.avatars where pin=actor;
     result := 'true'::jsonb;
   else
     raise exception 'Unknown chat action';
