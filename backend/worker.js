@@ -29,6 +29,22 @@ async function firebaseAccess(env) {
   const d=await r.json();cachedAccess={token:d.access_token,until:now+Math.min(Number(d.expires_in)||3600,3600)};return cachedAccess.token;
 }
 export class Messenger {
+  async chat(action, actor, args = {}) {
+    const key = this.env.SUPABASE_SERVICE_ROLE_KEY;
+    const response = await fetch('https://bzbwwewgyhycexqcvyrs.supabase.co/rest/v1/rpc/bbme_chat', {
+      method: 'POST',
+      headers: {
+        apikey: key,
+        Authorization: 'Bearer ' + key,
+        'Content-Type': 'application/json'
+      },
+      body: JSON.stringify({action, actor, args}),
+      signal: AbortSignal.timeout(15000)
+    });
+    if (!response.ok) throw new Error('Chat storage request failed');
+    return response.json();
+  }
+
   constructor(ctx,env) {
     this.ctx=ctx;this.env=env;
     this.storage=ctx.storage;
@@ -159,10 +175,13 @@ export class Messenger {
         if(p.action==='finish'){
           const code=String(p.code||'').trim(); if(!/^MIGRASI BBMe [A-F0-9]{32}$/.test(code))return reply({error:'Kode tidak valid'},400);
           const hash=await digest(code), freshToken=crypto.randomUUID()+crypto.randomUUID(), tokenHash=await digest(freshToken), retiredHash=await digest(crypto.randomUUID()+crypto.randomUUID()), currentHash=await digest(token);
+          const challenge = this.sql.exec('SELECT created FROM migration_challenges WHERE new_pin=? AND old_pin=?',me.pin,oldPin).toArray()[0];
+          const verified = this.env.SUPABASE_SERVICE_ROLE_KEY && challenge
+            && await this.chat('migration-code', me.pin, {from: oldPin, code, since: challenge.created});
           const result=this.storage.transactionSync(()=>{
             const ch=this.sql.exec('SELECT * FROM migration_challenges WHERE new_pin=? AND old_pin=?',me.pin,oldPin).toArray()[0];
             if(!ch||ch.created<now-600000||!same(ch.code_hash,hash))return false;
-            if(!this.sql.exec('SELECT id FROM messages WHERE sender=? AND recipient=? AND body=? AND sent>=? LIMIT 1',oldPin,me.pin,code,ch.created).toArray().length)return false;
+            if(!(verified && challenge.created === ch.created) && !this.sql.exec('SELECT id FROM messages WHERE sender=? AND recipient=? AND body=? AND sent>=? LIMIT 1',oldPin,me.pin,code,ch.created).toArray().length)return false;
             if(!this.sql.exec('SELECT pin FROM users WHERE pin=? AND token=?',me.pin,currentHash).toArray().length)return false;
             if(this.sql.exec('SELECT pin FROM credentials WHERE pin=?',oldPin).toArray().length||!this.sql.exec('SELECT pin FROM credentials WHERE pin=?',me.pin).toArray().length)return false;
             this.sql.exec('UPDATE credentials SET pin=? WHERE pin=?',oldPin,me.pin);
@@ -196,7 +215,7 @@ export class Messenger {
         }
         if(req.method==='GET'){
           const pin=String(url.searchParams.get('pin')||me.pin).toUpperCase();
-          if(pin!==me.pin&&!this.sql.exec('SELECT 1 FROM contacts WHERE owner=? AND peer=? UNION ALL SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1',me.pin,pin,me.pin,pin,pin,me.pin).toArray().length)return reply({error:'Kontak tidak ditemukan'},404);
+          if(pin!==me.pin&&!this.sql.exec('SELECT 1 FROM contacts WHERE owner=? AND peer=? UNION ALL SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1',me.pin,pin,me.pin,pin,pin,me.pin).toArray().length && !(this.env.SUPABASE_SERVICE_ROLE_KEY && (await this.chat('peers', me.pin)).includes(pin)))return reply({error:'Kontak tidak ditemukan'},404);
           const row=this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0};
           if(url.searchParams.has('since')&&Number(url.searchParams.get('since'))===row.updated)return reply({updated:row.updated,unchanged:true});
           return reply(row);
@@ -212,6 +231,7 @@ export class Messenger {
       }
       if(url.pathname==='/account'&&req.method==='DELETE'){
         const pin=me.pin;
+        if (this.env.SUPABASE_SERVICE_ROLE_KEY) await this.chat('delete-account-chat', pin);
         this.sql.exec('DELETE FROM receipts WHERE message_id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
         this.sql.exec('DELETE FROM message_media_chunks WHERE id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
         this.sql.exec('DELETE FROM message_media WHERE id IN (SELECT id FROM messages WHERE sender=? OR recipient=?)',pin,pin);
@@ -236,10 +256,20 @@ export class Messenger {
           const to=String(p.to||'').toUpperCase(),mime=String(p.mime||''),media=String(p.media||'');
           if(to===me.pin||!['image/jpeg','image/png','image/webp','video/mp4','e2:image/jpeg','e2:image/png','e2:image/webp','e2:video/mp4'].includes(mime)||!media||media.length>11185000||!/^[A-Za-z0-9+/]+={0,2}$/.test(media))return reply({error:'Media tidak valid atau melebihi 8 MB'},400);
           if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
+          if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
+            const item = await this.chat('send', me.pin, {to, mime, media, body: mime.includes('image/') ? '[Foto]' : '[Video]'});
+            this.push(to, {kind: 'message', id: String(item.id)});
+            return reply(item, 201);
+          }
           const item=this.storage.transactionSync(()=>{const m=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,mime.includes('image/')?'[Foto]':'[Video]',Date.now()).toArray()[0];this.sql.exec('INSERT INTO message_media VALUES (?,?)',m.id,mime);for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO message_media_chunks VALUES (?,?,?)',m.id,i/500000,media.slice(i,i+500000));return {...m,mime};});this.push(to,{kind:'message',id:String(item.id)});return reply(item,201);
         }
         if(req.method==='GET'){
           const id=Number(url.searchParams.get('id')||0);
+          if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
+            if (!Number.isSafeInteger(id) || id < 1) return reply({error:'Media tidak ditemukan'},404);
+            const media = await this.chat('media', me.pin, {id});
+            return media ? reply(media) : reply({error:'Media tidak ditemukan'},404);
+          }
           const row=this.sql.exec('SELECT mm.mime FROM message_media mm JOIN messages m ON m.id=mm.id WHERE mm.id=? AND (m.sender=? OR m.recipient=?)',id,me.pin,me.pin).toArray()[0];
           if(!row)return reply({error:'Media tidak ditemukan'},404);
           return reply({mime:row.mime,media:this.sql.exec('SELECT media FROM message_media_chunks WHERE id=? ORDER BY part',id).toArray().map(c=>c.media).join('')});
@@ -249,16 +279,26 @@ export class Messenger {
         const to=String(p.to||'').toUpperCase(),body=typeof p.body==='string'?p.body.trim():'';
         if(!body||body.length>(body.startsWith('E2V1:')?24000:4000)||to===me.pin)return reply({error:'Invalid message'},400);
         if(!this.sql.exec('SELECT pin FROM users WHERE pin=?',to).toArray().length)return reply({error:'PIN not found'},404);
+        if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
+          const item = await this.chat('send', me.pin, {to, body});
+          this.push(to, {kind: body === 'PING!' ? 'ping' : 'message', id: String(item.id)});
+          return reply(item, 201);
+        }
         const item=this.sql.exec('INSERT INTO messages(sender,recipient,body,sent) VALUES (?,?,?,?) RETURNING id,sender,recipient,body,sent',me.pin,to,body,Date.now()).toArray()[0];this.push(to,{kind:body==='PING!'?'ping':'message',id:String(item.id)});return reply(item,201);
       }
       if(url.pathname==='/messages'&&req.method==='GET'){
-        const after=Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0));
+        const after=Math.min(Number.MAX_SAFE_INTEGER,Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0)));
+        if (this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({messages: await this.chat('list', me.pin, {after})});
         return reply({messages:this.sql.exec('SELECT m.id,m.sender,m.recipient,m.body,m.sent,COALESCE(mm.mime,char()) AS mime FROM messages m LEFT JOIN message_media mm ON mm.id=m.id WHERE m.id>? AND (m.sender=? OR m.recipient=?) ORDER BY m.id LIMIT 100',after,me.pin,me.pin).toArray()});
       }
       // Only the actual recipient may acknowledge receipt or reading.
       if(url.pathname==='/receipts'&&req.method==='POST'){
         if(!Array.isArray(p.ids)||p.ids.length>100||!['delivered','read'].includes(p.kind))return reply({error:'Invalid receipt'},400);
         const now=Date.now();
+        if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
+          await this.chat('ack', me.pin, {ids: p.ids.filter(id => Number.isSafeInteger(id) && id > 0), kind: p.kind});
+          return reply({ok:true});
+        }
         for(const id of p.ids){
           if(!Number.isSafeInteger(id)||id<1)continue;
           if(!this.sql.exec('SELECT id FROM messages WHERE id=? AND recipient=?',id,me.pin).toArray().length)continue;
@@ -268,6 +308,7 @@ export class Messenger {
       }
       if(url.pathname==='/receipts'&&req.method==='GET'){
         const ids=String(url.searchParams.get('ids')||'').split(',').map(Number).filter(x=>Number.isSafeInteger(x)&&x>0).slice(0,100);
+        if (this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({receipts: await this.chat('receipts', me.pin, {ids})});
         const result=[];
         for(const id of ids){const row=this.sql.exec('SELECT r.message_id AS id,r.delivered,r.read_at FROM receipts r JOIN messages m ON m.id=r.message_id WHERE m.id=? AND m.sender=?',id,me.pin).toArray()[0];if(row)result.push(row);}
         return reply({receipts:result});
@@ -284,10 +325,11 @@ export class Messenger {
           const item=this.storage.transactionSync(()=>{const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created) VALUES (?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'','',Date.now()).toArray()[0];for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO story_chunks VALUES (?,?,?)',item.id,i/500000,media.slice(i,i+500000));return item;});return reply(item,201);
         }
         if(req.method==='GET'){
-          const visibility='(s.author=? OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
+          const peers = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('peers', me.pin) : [];
+          const visibility='(s.author=? OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
-          if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
-          return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,me.pin,me.pin).toArray()});
+          if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
+          return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()});
         }
       }
       // WebRTC signaling: offer/answer SDP are shared only between the two PINs.
