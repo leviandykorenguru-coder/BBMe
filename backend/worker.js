@@ -37,6 +37,9 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS auth_limits(key TEXT PRIMARY KEY, expires INTEGER NOT NULL, count INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS chat_groups(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, created INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS chat_group_members(group_id TEXT NOT NULL, pin TEXT NOT NULL, joined INTEGER NOT NULL, PRIMARY KEY(group_id,pin))');
+    this.sql.exec('CREATE INDEX IF NOT EXISTS chat_group_member_pin ON chat_group_members(pin,group_id)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS contacts(owner TEXT NOT NULL, peer TEXT NOT NULL, PRIMARY KEY(owner,peer))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS users(pin TEXT PRIMARY KEY, name TEXT NOT NULL, token TEXT UNIQUE NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS messages(id INTEGER PRIMARY KEY AUTOINCREMENT, sender TEXT NOT NULL, recipient TEXT NOT NULL, body TEXT NOT NULL, sent INTEGER NOT NULL)');
@@ -118,6 +121,29 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      // Group membership foundation. Messaging intentionally disabled until E2EE is implemented.
+      if(url.pathname==='/groups'){
+        if(req.method==='GET'){
+          return reply({groups:this.sql.exec('SELECT g.id,g.name,g.owner,g.created FROM chat_groups g JOIN chat_group_members m ON m.group_id=g.id WHERE m.pin=? ORDER BY g.created DESC LIMIT 100',me.pin).toArray()});
+        }
+        if(req.method==='POST'){
+          const name=typeof p.name==='string'?p.name.trim():'';
+          if(!name||name.length>80)return reply({error:'Nama grup tidak valid'},400);
+          const id=crypto.randomUUID(),created=Date.now();
+          const group=this.storage.transactionSync(()=>{
+            if(this.sql.exec('SELECT count(*) AS n FROM chat_group_members WHERE pin=?',me.pin).toArray()[0].n>=100)return null;
+            this.sql.exec('INSERT INTO chat_groups VALUES (?,?,?,?)',id,name,me.pin,created);
+            this.sql.exec('INSERT INTO chat_group_members VALUES (?,?,?)',id,me.pin,created);
+            return {id,name,owner:me.pin,created};
+          });
+          return group?reply(group,201):reply({error:'Batas grup tercapai'},409);
+        }
+      }
+      if(url.pathname==='/group-members'&&req.method==='GET'){
+        const id=url.searchParams.get('id')||'';
+        if(!this.sql.exec('SELECT 1 FROM chat_group_members WHERE group_id=? AND pin=?',id,me.pin).toArray().length)return reply({error:'Grup tidak ditemukan'},404);
+        return reply({members:this.sql.exec('SELECT u.pin,u.name,m.joined FROM chat_group_members m JOIN users u ON u.pin=m.pin WHERE m.group_id=? ORDER BY m.joined LIMIT 100',id).toArray()});
+      }
       if(url.pathname==='/push-token'&&req.method==='POST'){
         const session=await digest(token);
         if(p.action==='remove'){this.sql.exec('DELETE FROM fcm_devices WHERE pin=? AND session=?',me.pin,session);return reply({ok:true});}
