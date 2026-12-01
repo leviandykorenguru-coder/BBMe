@@ -49,6 +49,8 @@ export class Messenger {
     this.ctx=ctx;this.env=env;
     this.storage=ctx.storage;
     this.sql=ctx.storage.sql;
+    this.sql.exec('CREATE TABLE IF NOT EXISTS chat_groups(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS group_members(group_id TEXT NOT NULL, pin TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id,pin))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS now_playing(pin TEXT PRIMARY KEY, title TEXT NOT NULL, expires INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS fcm_devices(pin TEXT PRIMARY KEY, session TEXT NOT NULL, token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
@@ -88,7 +90,7 @@ export class Messenger {
       let p={};
       if(req.method==='POST'){
         const raw=await req.text();
-        if(raw.length>((url.pathname==='/stories'||url.pathname==='/message-media')?11200000:url.pathname==='/avatar'?600000:120000))return reply({error:'Request too large'},413);
+        if(raw.length>((url.pathname==='/stories'||url.pathname==='/message-media'||url.pathname==='/group-messages')?11200000:(url.pathname==='/avatar'||url.pathname==='/group')?600000:120000))return reply({error:'Request too large'},413);
         try{p=JSON.parse(raw)}catch{return reply({error:'Invalid JSON'},400)}
         if(!p||typeof p!=='object')return reply({error:'Invalid JSON'},400);
       }
@@ -135,6 +137,82 @@ export class Messenger {
       if(token.length!==72)return reply({error:'Unauthorized'},401);
       const me=this.sql.exec('SELECT pin,name FROM users WHERE token=?',await digest(token)).toArray()[0];
       if(!me)return reply({error:'Unauthorized'},401);
+      if (url.pathname === '/groups') {
+        if (req.method === 'GET') return reply({groups:this.sql.exec('SELECT g.*,m.muted FROM chat_groups g JOIN group_members m ON m.group_id=g.id WHERE m.pin=? AND g.deleted=0 ORDER BY g.name',me.pin).toArray()});
+        if (req.method === 'POST') {
+          const name=typeof p.name==='string'?p.name.trim():'';
+          const pins=Array.isArray(p.pins)?[...new Set([me.pin,...p.pins])]:[];
+          if (!name || name.length>80 || pins.length<2 || pins.length>16 || !pins.every(pin=>typeof pin==='string' && /^[0-9A-F]{12}$/.test(pin) && this.sql.exec('SELECT 1 FROM users WHERE pin=?',pin).toArray().length)) return reply({error:'Nama dan 2–16 anggota diperlukan'},400);
+          if(this.sql.exec('SELECT count(*) n FROM chat_groups WHERE owner=? AND deleted=0',me.pin).toArray()[0].n>=20)return reply({error:'Batas 20 grup tercapai'},409);
+          const id=crypto.randomUUID();
+          this.storage.transactionSync(()=>{this.sql.exec('INSERT INTO chat_groups(id,name,owner) VALUES(?,?,?)',id,name,me.pin);for(const pin of pins)this.sql.exec('INSERT INTO group_members(group_id,pin) VALUES(?,?)',id,pin);});
+          return reply({id},201);
+        }
+      }
+      if (['/group','/group-messages','/group-retract'].includes(url.pathname)) {
+        if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({error:'Penyimpanan grup belum aktif'},503);
+        const id=String(req.method==='GET'?url.searchParams.get('id')||'':p.id||'');
+        const group=this.sql.exec('SELECT g.*,m.muted FROM chat_groups g JOIN group_members m ON m.group_id=g.id WHERE g.id=? AND m.pin=? AND g.deleted=0',id,me.pin).toArray()[0];
+        if(!group)return reply({error:'Grup tidak tersedia'},404);
+        const members=this.sql.exec('SELECT m.pin,u.name,m.muted FROM group_members m JOIN users u ON u.pin=m.pin WHERE m.group_id=? ORDER BY m.pin',id).toArray();
+        if(url.pathname==='/group') {
+          if(req.method==='GET') {
+            const avatar=await this.chat('avatar-get',me.pin,{pin:'group:'+id});
+            return reply({...group,members:members.map(({pin,name})=>({pin,name})),avatar:avatar?.media||''});
+          }
+          if(req.method==='POST') {
+            if(p.action==='mute') { this.sql.exec('UPDATE group_members SET muted=? WHERE group_id=? AND pin=?',p.muted===true?1:0,id,me.pin);return reply({ok:true}); }
+            if(p.action==='leave') {
+              if(group.owner===me.pin && members.length>1)return reply({error:'Alihkan admin sebelum keluar'},409);
+              this.storage.transactionSync(()=>{this.sql.exec('DELETE FROM group_members WHERE group_id=? AND pin=?',id,me.pin);this.sql.exec('UPDATE chat_groups SET revision=revision+1,deleted=? WHERE id=?',members.length===1?1:0,id);});return reply({ok:true});
+            }
+            if(group.owner!==me.pin)return reply({error:'Hanya admin yang dapat mengubah grup'},403);
+            if(p.action==='avatar') {
+              const media=typeof p.media==='string'?p.media:'';
+              if(media.length>500000 || (media && (!/^[A-Za-z0-9+/]+={0,2}$/.test(media)||!media.startsWith('/9j/'))))return reply({error:'Foto grup tidak valid'},400);
+              return reply(await this.chat('avatar-put','group:'+id,{media}));
+            }
+            if(p.action==='rename') {
+              const name=typeof p.name==='string'?p.name.trim():'';
+              if(!name || name.length>80)return reply({error:'Nama grup tidak valid'},400);
+              this.sql.exec('UPDATE chat_groups SET name=? WHERE id=?',name,id);return reply({ok:true});
+            }
+            if(p.action==='delete') {this.sql.exec('UPDATE chat_groups SET deleted=1,revision=revision+1 WHERE id=?',id);return reply({ok:true});}
+            const pin=typeof p.pin==='string'?p.pin.toUpperCase():'';
+            if(p.action==='admin') {
+              if(!members.some(m=>m.pin===pin))return reply({error:'Pilih anggota grup'},400);
+              this.sql.exec('UPDATE chat_groups SET owner=?,revision=revision+1 WHERE id=?',pin,id);return reply({ok:true});
+            }
+            if(p.action==='add') {
+              if(members.some(m=>m.pin===pin))return reply({ok:true});
+              if(members.length>=16 || !this.sql.exec('SELECT 1 FROM users WHERE pin=?',pin).toArray().length)return reply({error:'PIN tidak tersedia atau grup penuh'},400);
+              this.storage.transactionSync(()=>{this.sql.exec('INSERT INTO group_members(group_id,pin) VALUES(?,?)',id,pin);this.sql.exec('UPDATE chat_groups SET revision=revision+1 WHERE id=?',id);});return reply({ok:true});
+            }
+            if(p.action==='remove') {
+              if(pin===group.owner)return reply({error:'Alihkan admin terlebih dahulu'},409);
+              this.storage.transactionSync(()=>{this.sql.exec('DELETE FROM group_members WHERE group_id=? AND pin=?',id,pin);this.sql.exec('UPDATE chat_groups SET revision=revision+1 WHERE id=?',id);});return reply({ok:true});
+            }
+            return reply({error:'Tindakan tidak valid'},400);
+          }
+        }
+        if(url.pathname==='/group-messages' && req.method==='GET') {
+          const after=Math.max(0,Math.floor(Number(url.searchParams.get('after'))||0));
+          return reply({messages:await this.chat('group-list',me.pin,{id,after})});
+        }
+        if(url.pathname==='/group-messages' && req.method==='POST') {
+          if(p.revision!==group.revision)return reply({error:'Anggota grup berubah. Muat ulang grup sebelum mengirim.'},409);
+          const recipients=members.filter(m=>m.pin!==me.pin);
+          const copies=Array.isArray(p.copies)?p.copies:[];
+          if(!/^[a-f0-9-]{36}$/.test(String(p.batch||'')) || !recipients.length || copies.length!==recipients.length || new Set(copies.map(c=>c?.to)).size!==copies.length || !copies.every(c=>c && recipients.some(m=>m.pin===c.to) && typeof c.body==='string' && c.body.startsWith('E2V1:') && c.body.length<=24000 && (!c.media || (typeof c.media==='string' && c.media.length<=11185000 && /^[A-Za-z0-9+/]+={0,2}$/.test(c.media) && ['e2:image/jpeg','e2:image/png','e2:image/webp','e2:video/mp4'].includes(c.mime)))))return reply({error:'Pesan grup terenkripsi tidak valid'},400);
+          const messages=await this.chat('group-send',me.pin,{id,batch:p.batch,copies});
+          for(const member of recipients)if(!member.muted){const message=messages.find(m=>m.recipient===member.pin);if(message)this.push(member.pin,{kind:'message',id:String(message.id),group:id});}
+          return reply({messages},201);
+        }
+        if(url.pathname==='/group-retract' && req.method==='POST') {
+          if(typeof p.batch!=='string' || !/^[a-f0-9-]{36}$/.test(p.batch))return reply({error:'Pesan tidak valid'},400);
+          await this.chat('group-retract',me.pin,{id,batch:p.batch});return reply({ok:true});
+        }
+      }
       if (url.pathname === '/now-playing' && req.method === 'POST') {
         if (typeof p.title !== 'string' || p.title.length > 160) return reply({error:'Judul tidak valid'},400);
         const title = p.title.trim();
@@ -258,7 +336,14 @@ export class Messenger {
         this.sql.exec('DELETE FROM contacts WHERE owner=? OR peer=?',pin,pin);
         this.sql.exec('DELETE FROM encryption_keys WHERE pin=?',pin);
         this.sql.exec('DELETE FROM fcm_devices WHERE pin=?',pin);
-        this.sql.exec('DELETE FROM users WHERE pin=?',pin);
+        this.storage.transactionSync(()=>{
+          for(const group of this.sql.exec('SELECT id,owner FROM chat_groups WHERE id IN (SELECT group_id FROM group_members WHERE pin=?)',pin).toArray()){
+            const next=this.sql.exec('SELECT pin FROM group_members WHERE group_id=? AND pin<>? ORDER BY pin LIMIT 1',group.id,pin).toArray()[0];
+            this.sql.exec('UPDATE chat_groups SET revision=revision+1,owner=?,deleted=CASE WHEN ?=1 THEN 1 ELSE deleted END WHERE id=?',group.owner===pin?(next?.pin||pin):group.owner,next?0:1,group.id);
+          }
+          this.sql.exec('DELETE FROM group_members WHERE pin=?',pin);
+          this.sql.exec('DELETE FROM users WHERE pin=?',pin);
+        });
         return reply({ok:true});
       }
       if(url.pathname==='/contact'&&req.method==='GET'){
