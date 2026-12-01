@@ -5,6 +5,9 @@ create sequence if not exists bbme_staging.chat_id_seq
   start with 1000000000000 maxvalue 9007199254740991;
 
 alter table bbme_staging.messages add column if not exists removed_id bigint;
+alter table bbme_staging.messages add column if not exists group_id text;
+alter table bbme_staging.messages add column if not exists batch_id text;
+create unique index if not exists group_message_retry_idx on bbme_staging.messages(sender,batch_id,recipient) where batch_id is not null;
 
 create or replace function public.bbme_chat(action text, actor text, args jsonb)
 returns jsonb
@@ -15,6 +18,7 @@ as $$
 declare
   msg bbme_staging.messages;
   story bbme_staging.stories;
+  envelope jsonb;
   result jsonb;
   attachment text := coalesce(args->>'media', '');
   ids bigint[];
@@ -22,7 +26,7 @@ declare
 begin
   case action
   when 'capabilities' then
-    return jsonb_build_object('version', 2, 'media', true, 'retract', true);
+    return jsonb_build_object('version', 3, 'media', true, 'retract', true, 'groups', true);
   when 'avatar-put' then
     insert into bbme_staging.avatars(pin, media, updated) values (actor, attachment, stamp)
       on conflict(pin) do update set media=excluded.media, updated=excluded.updated;
@@ -62,6 +66,41 @@ begin
         coalesce((select string_agg(c.media,'' order by c.part) from bbme_staging.story_chunks c where c.story_id=s.id),'') end)
         into result from bbme_staging.stories s where s.id=(result->0->>'id')::bigint;
     end if;
+  when 'group-send' then
+    perform pg_advisory_xact_lock(684857431);
+    if exists(select 1 from bbme_staging.messages where sender=actor and batch_id=args->>'batch' and group_id<>args->>'id') then
+      raise exception 'Message belongs to another group';
+    end if;
+    if not exists(select 1 from bbme_staging.messages where sender=actor and batch_id=args->>'batch') then
+      for envelope in select value from jsonb_array_elements(args->'copies') loop
+        insert into bbme_staging.messages(id,sender,recipient,body,sent,group_id,batch_id)
+          values(nextval('bbme_staging.chat_id_seq'),actor,envelope->>'to',envelope->>'body',stamp,args->>'id',args->>'batch') returning * into msg;
+        attachment:=coalesce(envelope->>'media','');
+        if attachment<>'' then
+          insert into bbme_staging.message_media values(msg.id,envelope->>'mime');
+          insert into bbme_staging.message_media_chunks select msg.id,part,substr(attachment,part*500000+1,500000)
+            from generate_series(0,(length(attachment)-1)/500000) as g(part);
+        end if;
+      end loop;
+    end if;
+    select coalesce(jsonb_agg(to_jsonb(m) || jsonb_build_object('mime',coalesce(mm.mime,'')) order by m.id),'[]'::jsonb) into result
+      from bbme_staging.messages m left join bbme_staging.message_media mm using(id) where m.sender=actor and m.batch_id=args->>'batch' and m.group_id=args->>'id';
+  when 'group-list' then
+    select coalesce(jsonb_agg(to_jsonb(q) order by q.id),'[]'::jsonb) into result from (
+      select m.*,coalesce(mm.mime,'') mime from bbme_staging.messages m left join bbme_staging.message_media mm using(id)
+      where m.group_id=args->>'id' and m.id>(args->>'after')::bigint and actor in(m.sender,m.recipient)
+      order by m.id limit 100
+    ) q;
+  when 'group-retract' then
+    perform pg_advisory_xact_lock(684857431);
+    select array_agg(id) into ids from bbme_staging.messages
+      where sender=actor and group_id=args->>'id' and batch_id=args->>'batch' and removed_id is null;
+    delete from bbme_staging.receipts where message_id=any(ids);
+    delete from bbme_staging.message_media_chunks where id=any(ids);
+    delete from bbme_staging.message_media where id=any(ids);
+    update bbme_staging.messages set removed_id=id,id=nextval('bbme_staging.chat_id_seq'),body='Pesan telah dihapus'
+      where id=any(ids);
+    result:='true'::jsonb;
   when 'send' then
     -- Serialize allocation and commit order so clients can advance their cursor.
     perform pg_advisory_xact_lock(684857431);
@@ -104,7 +143,7 @@ begin
     into result from (
       select m.*, coalesce(mm.mime, '') as mime
       from bbme_staging.messages m left join bbme_staging.message_media mm using (id)
-      where m.id > (args->>'after')::bigint and actor in (m.sender, m.recipient)
+      where m.group_id is null and m.id > (args->>'after')::bigint and actor in (m.sender, m.recipient)
       order by m.id limit 100
     ) q;
   when 'media' then
