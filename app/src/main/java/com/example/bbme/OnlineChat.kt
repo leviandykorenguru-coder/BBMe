@@ -373,7 +373,7 @@ private fun CallGlyph(video: Boolean) {
         }
     }
 }
-private fun profilePhoto(context: Context, uri: Uri): String {
+internal fun profilePhoto(context: Context, uri: Uri): String {
     val bitmap = if (Build.VERSION.SDK_INT >= 28) ImageDecoder.decodeBitmap(ImageDecoder.createSource(context.contentResolver, uri)) { decoder, info, _ ->
         val ratio = minOf(1f, 720f / maxOf(info.size.width, info.size.height)); decoder.setTargetSize(maxOf(1,(info.size.width*ratio).toInt()),maxOf(1,(info.size.height*ratio).toInt())); decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
     } else {
@@ -387,21 +387,21 @@ private fun profilePhoto(context: Context, uri: Uri): String {
     do { out.reset(); scaled.compress(Bitmap.CompressFormat.JPEG,quality,out); quality -= 8 } while(out.size()>370000 && quality>=28)
     require(out.size()<=370000) { "Foto tidak dapat diproses" }; return Base64.encodeToString(out.toByteArray(),Base64.NO_WRAP)
 }
-private fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) null else runCatching { val bytes=Base64.decode(value,Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap() }.getOrNull()
+internal fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) null else runCatching { val bytes=Base64.decode(value,Base64.DEFAULT); BitmapFactory.decodeByteArray(bytes,0,bytes.size)?.asImageBitmap() }.getOrNull()
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
-private data class Account(val pin: String, val name: String, val token: String)
+internal data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String, val playing: String = "")
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
 private enum class TextSendState { SENDING, FAILED }
 
-private data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String, val mime: String = "")
+internal data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String, val mime: String = "")
 
-private suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
+internal suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
     val c = URL(API + path).openConnection() as HttpsURLConnection
     try {
         c.connectTimeout = 12000
-        c.readTimeout = if (path.startsWith("/stories") || path.startsWith("/avatar") || path.startsWith("/message-media")) 60000 else 12000
+        c.readTimeout = if (path.startsWith("/stories") || path.startsWith("/avatar") || path.startsWith("/message-media") || path.startsWith("/group")) 60000 else 12000
         c.instanceFollowRedirects = false
         c.setRequestProperty("Accept", "application/json")
         if (token.isNotEmpty()) c.setRequestProperty("Authorization", "Bearer " + token)
@@ -430,7 +430,7 @@ private fun qrBitmap(text: String, size: Int = 512): ImageBitmap? {
 }
 
 // Experimental verified static ECDH: no forward secrecy. Private keys never leave AndroidKeyStore.
-private object ChatCrypto {
+internal object ChatCrypto {
     private fun store()=java.security.KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
     private fun alias(pin:String)="bbme_e2_v1_"+pin
     private fun b64(b:ByteArray)=Base64.encodeToString(b,Base64.NO_WRAP)
@@ -579,7 +579,7 @@ private fun AlertSoundSettings() {
     Row(Modifier.fillMaxWidth(),verticalAlignment=Alignment.CenterVertically) { Text("Getar saat panggilan masuk",modifier=Modifier.weight(1f)); Switch(checked=vibrate,onCheckedChange={vibrate=it;prefs.edit().putBoolean("call_vibrate",it).apply()}) }
     Text("Nada BBMe dan Pos-El • pilih berbeda untuk panggilan, pesan dan PING.",color=Color.Gray,fontSize=12.sp)
 }
-private object BbmeNotify {
+internal object BbmeNotify {
     @Volatile var visible = false
     fun markAlert(c:Context,pin:String,id:Long):Boolean {
         val prefs=c.getSharedPreferences("bbme_push_alerts",Context.MODE_PRIVATE)
@@ -1074,6 +1074,7 @@ private fun OnlineRoot() {
                 }
             } else if (active == null) {
                 when (tab) {
+                    7 -> GroupsScreen(me, Modifier.weight(1f))
                     0, 1 -> {
                         Row(Modifier.fillMaxWidth().padding(horizontal = 16.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
                             Text(if (tab == 0) "Percakapan" else "Kontak saya", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
@@ -1196,14 +1197,14 @@ private fun OnlineRoot() {
                         TextButton(onClick = { val share = android.content.Intent(android.content.Intent.ACTION_SEND).apply { type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, "PIN BBMe saya: " + me.pin) }; context.startActivity(android.content.Intent.createChooser(share, "Bagikan PIN")) }) { Text("Bagikan PIN") }
                         TextButton(onClick = { showDelete = true }) { Text("Hapus akun saya", color = Color.Red) }
                         Text("BBMe Beta", color = Color.Gray)
-                        Text("Panggilan eksperimental; ketuk notifikasi panggilan untuk menerima. Grup belum tersedia.", color = Color.Gray)
+                        Text("Panggilan eksperimental; ketuk notifikasi panggilan untuk menerima.", color = Color.Gray)
                     }
                 }
                 Row(Modifier.fillMaxWidth().background(ClassicNavy), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            listOf(2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
+                            listOf(7 to "Grup", 2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
                                 DropdownMenuItem(text = { Text(title) }, onClick = { tab = index; menuOpen = false; search = ""; error = "" })
                             }
                         }
@@ -1665,7 +1666,7 @@ while(!stopped){const c=await api('/call?id='+callId);if(c.state==='ended'){stop
 """.trimIndent()
 
 @Composable
-private fun OutgoingAttachmentDialog(
+internal fun OutgoingAttachmentDialog(
     uri: android.net.Uri,
     mime: String,
     recipient: String,
@@ -1747,7 +1748,7 @@ private fun OutgoingAttachmentDialog(
 }
 
 @Composable
-private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: String, close: () -> Unit) {
+internal fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: String, groupId: String = "", close: () -> Unit) {
     val context=LocalContext.current
     var image by remember(message.id) { mutableStateOf<ImageBitmap?>(null) }
     var video by remember(message.id) { mutableStateOf<File?>(null) }
@@ -1755,7 +1756,7 @@ private fun ChatMediaDialog(message: OnlineMessage, token: String, ownPin: Strin
     LaunchedEffect(message.id) {
         try {
             val row=request("/message-media?id="+message.id,token)
-            val content=withContext(Dispatchers.IO){ if(message.mime.startsWith("e2:")) ChatCrypto.decrypt(context,ownPin,message.sender,message.recipient,"media:"+message.mime.removePrefix("e2:"),row.getString("media")) else Base64.decode(row.getString("media"),Base64.DEFAULT) }
+            val content=withContext(Dispatchers.IO){ if(message.mime.startsWith("e2:")) ChatCrypto.decrypt(context,ownPin,message.sender,message.recipient,(if(groupId.isEmpty()) "media:" else "group:$groupId:media:")+message.mime.removePrefix("e2:"),row.getString("media")) else Base64.decode(row.getString("media"),Base64.DEFAULT) }
             if(message.mime.contains("image/")) image=withContext(Dispatchers.IO) {
                 val bytes=content; val opts=BitmapFactory.Options().apply { inJustDecodeBounds=true }; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts); var sample=1; while(maxOf(opts.outWidth,opts.outHeight)/sample>1800) sample*=2; opts.inJustDecodeBounds=false; opts.inSampleSize=sample; BitmapFactory.decodeByteArray(bytes,0,bytes.size,opts)?.asImageBitmap() ?: error("Foto rusak")
             } else video=withContext(Dispatchers.IO) { File.createTempFile("chat-",".mp4",context.cacheDir).apply { writeBytes(content) } }
