@@ -495,6 +495,7 @@ private object BbmeAlerts {
     private val notes = listOf(intArrayOf(0,7,12),intArrayOf(12,9,4),intArrayOf(7,7),intArrayOf(0,5,9,12),intArrayOf(2,9,14),intArrayOf(4,11,7,11),intArrayOf(0,4,7),intArrayOf(0,2,7,14),intArrayOf(5,5,12,5),intArrayOf(9,12,16),intArrayOf(0,7,4,12),intArrayOf(0,4,7,12),intArrayOf(12,7,12),intArrayOf(0,1,7,1),intArrayOf(2,7,9,14),intArrayOf(0,12,19),intArrayOf(-5,0,4),intArrayOf(4,7,11),intArrayOf(0,9,5,12),intArrayOf(7,2,9),intArrayOf(0,0,12,12),intArrayOf(7,4,2,0,9))
     private val players = mutableMapOf<String, android.media.MediaPlayer>()
     private var ringingId = ""
+    fun isRinging(): Boolean = ringingId.isNotEmpty()
     private var suppressedId = ""
     private var callVibrating = false
     fun prefs(c: Context) = c.getSharedPreferences("bbme_alert_sounds", Context.MODE_PRIVATE)
@@ -694,12 +695,14 @@ class BbmeNotificationService : Service() {
             while(isActive) {
                 val token=prefs.getString("token",null)
                 if(token.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { BbmeAlerts.clearCall(this@BbmeNotificationService); break }
+                // The visible screen owns call polling; Firebase wakes incoming calls in the background.
+                if (BbmeNotify.visible) { delay(1000L); continue }
                 try {
                     val calls=request("/calls",token).getJSONArray("calls")
                     updateConnection(true)
                     BbmeAlerts.observeCall(this@BbmeNotificationService,calls.optJSONObject(0)); lastSuccess=android.os.SystemClock.elapsedRealtime()
                 } catch(e:CancellationException){throw e} catch(_:Exception){updateConnection(false); if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
-                delay(1500)
+                delay(if (BbmeAlerts.isRinging()) 1500L else 30000L)
             }
         }
         if(poll?.isActive!=true) poll=scope.launch {
@@ -707,12 +710,19 @@ class BbmeNotificationService : Service() {
             while(isActive) {
                 val token=prefs.getString("token",null); val pin=prefs.getString("pin",null)
                 if(token.isNullOrBlank() || pin.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { stopSelf(); break }
+                if (BbmeNotify.visible) { delay(1000L); continue }
                 val key="notify_cursor_"+pin; var cursor=prefs.getLong(key,-1L)
                 try {
                     val rows=request("/messages?after="+maxOf(0L,cursor),token).getJSONArray("messages")
                     val initial=cursor<0L
                     for(i in 0 until rows.length()) {
                         val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
+                        if (!m.isNull("removed_id")) {
+                            val removed=m.getLong("removed_id")
+                            getSystemService(NotificationManager::class.java).cancel((removed%2000000000L).toInt()+10000)
+                            cursor=maxOf(cursor,id)
+                            continue
+                        }
                         if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L) && BbmeNotify.markAlert(this@BbmeNotificationService,pin,id)) {
                             val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
                             val kind=if(ping) "ping" else "message"; getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,BbmeAlerts.channel(kind),if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body)); BbmeAlerts.play(this@BbmeNotificationService,kind)
@@ -722,7 +732,8 @@ class BbmeNotificationService : Service() {
                     prefs.edit().putLong(key,maxOf(cursor,0L)).apply()
                     if(rows.length()==100) { delay(100); continue }
                 } catch(e: CancellationException) { throw e } catch(_: Exception) {}
-                delay(3000)
+                // Firebase delivers alerts immediately; this is only a missed-push reconciliation.
+                delay(60000L)
             }
         }
         return START_NOT_STICKY
@@ -874,6 +885,7 @@ private fun OnlineRoot() {
     LaunchedEffect(me?.token, peers.map { it.pin }) {
         if(me == null) return@LaunchedEffect
         while(true) {
+            if (!BbmeNotify.visible) { delay(1000L); continue }
             for(pin in (listOf(me.pin) + peers.map { it.pin }).distinct()) {
                 try { val since = avatarTimes[pin] ?: -1L; val row=request("/avatar?pin="+pin+"&since="+since,me.token); if(!row.optBoolean("unchanged")) { val photo=withContext(Dispatchers.IO) { decodeAvatar(row.optString("media")) }; if(photo==null) avatarPhotos.remove(pin) else avatarPhotos[pin]=photo; avatarTimes[pin]=row.getLong("updated") } } catch(e: CancellationException) { throw e } catch(_: Exception) {}
             }
@@ -929,6 +941,7 @@ private fun OnlineRoot() {
         var syncAt = 0L
         while (true) {
             try {
+                if (!BbmeNotify.visible) { delay(1000L); continue }
                 if (System.currentTimeMillis() >= syncAt) {
                     val j = request("/credentials", me.token); linkedUsername = j.optString("username"); prefs.edit().putString("username", linkedUsername).apply()
                     syncContacts(me.token); syncAt = System.currentTimeMillis() + 30000L
@@ -939,6 +952,7 @@ private fun OnlineRoot() {
                     val m = OnlineMessage(j.getLong("id"), j.getString("sender"), j.getString("recipient"), j.getString("body"), j.optString("mime"))
                     if (!j.isNull("removed_id")) {
                         val removed = j.getLong("removed_id")
+                        context.getSystemService(NotificationManager::class.java).cancel((removed%2000000000L).toInt()+10000)
                         messages.removeAll { it.id == removed && it.sender == m.sender && it.recipient == m.recipient }
                         receipts.remove(removed)
                         delivered.remove(removed)
@@ -978,6 +992,7 @@ private fun OnlineRoot() {
         if (me == null || call != null) return@LaunchedEffect
         while (true) {
             try {
+                if (!BbmeNotify.visible) { delay(1000L); continue }
                 val arr = request("/calls", me.token).getJSONArray("calls")
                 val previous = incoming
                 val available = (0 until arr.length()).map { i -> arr.getJSONObject(i) }
@@ -987,6 +1002,7 @@ private fun OnlineRoot() {
                     android.widget.Toast.makeText(context, "Panggilan diakhiri", android.widget.Toast.LENGTH_SHORT).show()
                 }
                 val j = available.firstOrNull { it.getString("id") == previous?.id } ?: available.firstOrNull()
+                BbmeAlerts.observeCall(context, j)
                 incoming = j?.let { CallSpec(it.getString("caller"), it.getString("name"), it.getString("mode"), it.getString("id")) }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
             delay(1000)
