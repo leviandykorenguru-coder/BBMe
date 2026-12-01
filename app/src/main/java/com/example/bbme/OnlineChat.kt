@@ -397,7 +397,10 @@ private enum class TextSendState { SENDING, FAILED }
 
 internal data class OnlineMessage(val id: Long, val sender: String, val recipient: String, val body: String, val mime: String = "")
 
+private val apiCooldownUntil = java.util.concurrent.atomic.AtomicLong(0L)
+
 internal suspend fun request(path: String, token: String = "", payload: JSONObject? = null, method: String = ""): JSONObject = withContext(Dispatchers.IO) {
+    if (android.os.SystemClock.elapsedRealtime() < apiCooldownUntil.get()) throw IllegalStateException("Server sedang sibuk. Coba lagi dalam beberapa menit.")
     val c = URL(API + path).openConnection() as HttpsURLConnection
     try {
         c.connectTimeout = 12000
@@ -414,6 +417,11 @@ internal suspend fun request(path: String, token: String = "", payload: JSONObje
             c.outputStream.use { it.write(payload.toString().toByteArray(Charsets.UTF_8)) }
         }
         val status = c.responseCode
+        if (status == 429 || status in 500..599) {
+            val seconds = c.getHeaderField("Retry-After")?.toLongOrNull()?.coerceIn(60L, 3600L) ?: 120L
+            val until = android.os.SystemClock.elapsedRealtime() + seconds * 1000L
+            apiCooldownUntil.updateAndGet { maxOf(it, until) }
+        }
         val result = (if (status in 200..299) c.inputStream else c.errorStream)?.bufferedReader()?.use { it.readText() }.orEmpty()
         if (status !in 200..299) throw IllegalStateException(runCatching { JSONObject(result).getString("error") }.getOrDefault("HTTP " + status))
         JSONObject(result)
@@ -702,7 +710,7 @@ class BbmeNotificationService : Service() {
                     updateConnection(true)
                     BbmeAlerts.observeCall(this@BbmeNotificationService,calls.optJSONObject(0)); lastSuccess=android.os.SystemClock.elapsedRealtime()
                 } catch(e:CancellationException){throw e} catch(_:Exception){updateConnection(false); if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
-                delay(if (BbmeAlerts.isRinging()) 1500L else 30000L)
+                delay(if (BbmeAlerts.isRinging()) 3000L else 300000L)
             }
         }
         if(poll?.isActive!=true) poll=scope.launch {
@@ -733,7 +741,7 @@ class BbmeNotificationService : Service() {
                     if(rows.length()==100) { delay(100); continue }
                 } catch(e: CancellationException) { throw e } catch(_: Exception) {}
                 // Firebase delivers alerts immediately; this is only a missed-push reconciliation.
-                delay(60000L)
+                delay(300000L)
             }
         }
         return START_NOT_STICKY
@@ -889,7 +897,7 @@ private fun OnlineRoot() {
             for(pin in (listOf(me.pin) + peers.map { it.pin }).distinct()) {
                 try { val since = avatarTimes[pin] ?: -1L; val row=request("/avatar?pin="+pin+"&since="+since,me.token); if(!row.optBoolean("unchanged")) { val photo=withContext(Dispatchers.IO) { decodeAvatar(row.optString("media")) }; if(photo==null) avatarPhotos.remove(pin) else avatarPhotos[pin]=photo; avatarTimes[pin]=row.getLong("updated") } } catch(e: CancellationException) { throw e } catch(_: Exception) {}
             }
-            delay(30000L)
+            delay(300000L)
         }
     }
     LaunchedEffect(pingEvent) {
@@ -944,7 +952,7 @@ private fun OnlineRoot() {
                 if (!BbmeNotify.visible) { delay(1000L); continue }
                 if (System.currentTimeMillis() >= syncAt) {
                     val j = request("/credentials", me.token); linkedUsername = j.optString("username"); prefs.edit().putString("username", linkedUsername).apply()
-                    syncContacts(me.token); syncAt = System.currentTimeMillis() + 30000L
+                    syncContacts(me.token); syncAt = System.currentTimeMillis() + 300000L
                 }
                 val array = request("/messages?after=" + cursor, me.token).getJSONArray("messages")
                 for (i in 0 until array.length()) {
@@ -984,8 +992,8 @@ private fun OnlineRoot() {
                     val rs = request("/receipts?ids=" + batch.joinToString(","), me.token).getJSONArray("receipts")
                     for (i in 0 until rs.length()) { val item = rs.getJSONObject(i); receipts[item.getLong("id")] = if (item.getLong("read_at") > 0) 2 else 1 }
                 }
-                delay(if (array.length() == 100) 100L else 2500L)
-            } catch (e: CancellationException) { throw e } catch (e: Exception) { connected = false; delay(5000) }
+                delay(if (array.length() == 100) 500L else 15000L)
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { connected = false; delay(60000) }
         }
     }
     LaunchedEffect(me?.token, call) {
@@ -1005,7 +1013,7 @@ private fun OnlineRoot() {
                 BbmeAlerts.observeCall(context, j)
                 incoming = j?.let { CallSpec(it.getString("caller"), it.getString("name"), it.getString("mode"), it.getString("id")) }
             } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-            delay(1000)
+            delay(if (incoming != null) 3000L else 60000L)
         }
     }
     LaunchedEffect(incoming != null || call != null) { val activity = context as? Activity; if(activity != null) { val show = incoming != null || call != null; if(Build.VERSION.SDK_INT>=27) { activity.setShowWhenLocked(show); activity.setTurnScreenOn(show) } else if(show) activity.window.addFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON) else activity.window.clearFlags(android.view.WindowManager.LayoutParams.FLAG_SHOW_WHEN_LOCKED or android.view.WindowManager.LayoutParams.FLAG_TURN_SCREEN_ON) } }; if (me != null && call != null) { CallScreen(call!!, me.token) { call = null }; return }
@@ -1489,7 +1497,7 @@ private fun OnlineStories(token: String, modifier: Modifier) {
             } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Tidak dapat membaca media" } finally { busy = false }
         }
     }
-    LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(10000) } }
+    LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(60000) } }
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Pembaruan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text("Story • 24 jam", color = ClassicMuted, fontSize = 13.sp)
         Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
