@@ -13,8 +13,22 @@ android {
         targetSdk = 35
         versionCode = 18
         versionName = "1.10"
+        buildConfigField("String", "EXPECTED_SIGNING_CERT_SHA256", "\"\"")
     }
-    buildFeatures { compose = true }
+    buildTypes {
+        getByName("debug") { isMinifyEnabled = false }
+        getByName("release") {
+            isDebuggable = false
+            isMinifyEnabled = true
+            isShrinkResources = true
+            buildConfigField("String", "EXPECTED_SIGNING_CERT_SHA256", "\"b151149c9bb2defc18649ba3a832d772d48289409574c658efbbdf2da1d45f8f\"")
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
+        }
+    }
+    buildFeatures {
+        compose = true
+        buildConfig = true
+    }
     compileOptions { sourceCompatibility = JavaVersion.VERSION_17; targetCompatibility = JavaVersion.VERSION_17 }
     kotlinOptions { jvmTarget = "17" }
 }
