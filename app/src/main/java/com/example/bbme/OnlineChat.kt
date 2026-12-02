@@ -204,15 +204,11 @@ private fun ReleasePanel(installed: String) {
             scope.launch {
                 try {
                     val release = withContext(Dispatchers.IO) {
-                        val connection = URL("https://api.github.com/repos/leviandykorenguru-coder/BBMe/releases").openConnection() as HttpsURLConnection
+                        val connection = URL("https://api.github.com/repos/leviandykorenguru-coder/BBMe/releases/latest").openConnection() as HttpsURLConnection
                         connection.connectTimeout = 10000
                         connection.readTimeout = 10000
                         try {
-                            val releases = JSONArray(connection.inputStream.bufferedReader().use { it.readText() })
-                            (0 until releases.length()).map { releases.getJSONObject(it) }
-                                .first { !it.optBoolean("draft") && it.optJSONArray("assets")?.let { assets ->
-                                    (0 until assets.length()).any { assets.getJSONObject(it).optString("name").endsWith(".apk", true) }
-                                } == true }
+                            JSONObject(connection.inputStream.bufferedReader().use { it.readText() })
                         } finally { connection.disconnect() }
                     }
                     val tag = release.getString("tag_name").removePrefix("v")
