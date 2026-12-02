@@ -4,7 +4,7 @@ on:
   push:
     branches: [main]
 permissions:
-  contents: read
+  contents: write
 jobs:
   build:
     runs-on: ubuntu-24.04
@@ -47,3 +47,17 @@ jobs:
           name: BBMe-Stable
           path: ${{ runner.temp }}/BBMe.apk
           if-no-files-found: error
+      - name: Publish APK to GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          version="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)"
+          test -n "$version"
+          tag="v$version"
+          if gh release view "$tag" >/dev/null 2>&1; then
+            gh release upload "$tag" "$RUNNER_TEMP/BBMe.apk" --clobber
+          else
+            gh release create "$tag" "$RUNNER_TEMP/BBMe.apk" --title "BBMe $version" --notes "BBMe $version — APK resmi. Unduh BBMe.apk lalu pasang sebagai pembaruan tanpa menghapus aplikasi lama." --target "$GITHUB_SHA"
+          fi
