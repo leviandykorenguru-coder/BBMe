@@ -1,0 +1,12 @@
+-keepattributes *Annotation*,InnerClasses,EnclosingMethod,Signature
+-renamesourcefileattribute SourceFile
+-repackageclasses com.example.bbme.secured
+-adaptclassstrings
+-allowaccessmodification
+-useuniqueclassmembernames
+
+-keep class com.example.bbme.OnlineActivity { *; }
+-keep class com.example.bbme.MainActivity { *; }
+-keep class com.example.bbme.PlaybackAccess { *; }
+-keep class com.example.bbme.BbmeFirebaseService { *; }
+-keep class com.example.bbme.BbmeNotificationService { *; }
