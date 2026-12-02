@@ -32,7 +32,7 @@ declare
 begin
   case action
   when 'capabilities' then
-    return jsonb_build_object('version', 4, 'media', true, 'retract', true, 'groups', true, 'publicStories', true, 'comments', true);
+    return jsonb_build_object('version', 4, 'media', true, 'retract', true, 'groups', true, 'comments', true);
   when 'avatar-put' then
     insert into bbme_staging.avatars(pin, media, updated) values (actor, attachment, stamp)
       on conflict(pin) do update set media=excluded.media, updated=excluded.updated;
@@ -49,7 +49,7 @@ begin
     insert into bbme_staging.stories(id,author,body,mime,media,created,visibility)
       values(nextval('bbme_staging.chat_id_seq'), actor, args->>'body',
         case when attachment<>'' then args->>'mime' else '' end, '', stamp,
-        case when args->>'visibility'='public' then 'public' else 'contacts' end) returning * into story;
+        'contacts') returning * into story;
     if attachment<>'' then
       insert into bbme_staging.story_chunks(story_id,part,media)
         select story.id, part, substr(attachment,part*500000+1,500000)
@@ -60,7 +60,7 @@ begin
     -- Legacy conversation peers come from the authenticated Worker, never the APK.
     select coalesce(jsonb_agg(to_jsonb(q) order by q.created desc), '[]'::jsonb) into result from (
       select s.id,s.author,s.body,s.mime,s.created,s.visibility from bbme_staging.stories s
-      where s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
+      where s.created>stamp-86400000 and (s.author=actor
         or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
         or exists(select 1 from bbme_staging.messages m
           where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))
@@ -76,7 +76,7 @@ begin
   when 'story-comment-send' then
     perform pg_advisory_xact_lock(684857431);
     if not exists(select 1 from bbme_staging.stories s
-      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
+      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor
         or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
         or exists(select 1 from bbme_staging.messages m
           where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))) then
@@ -90,7 +90,7 @@ begin
       returning jsonb_build_object('id', id, 'story_id', story_id, 'author', author, 'body', body, 'created', created) into result;
   when 'story-comment-list' then
     if not exists(select 1 from bbme_staging.stories s
-      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
+      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor
         or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
         or exists(select 1 from bbme_staging.messages m
           where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))) then
