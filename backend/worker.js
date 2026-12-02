@@ -1,6 +1,6 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.12'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.13'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
 class ApiError extends Error {
@@ -462,7 +462,7 @@ export class Messenger {
         this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE created<=?)',cutoff);
         this.sql.exec('DELETE FROM stories WHERE created<=?',cutoff);
         if(req.method==='POST'){
-          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||''),visibility=p.visibility==='public'?'public':'contacts';
+          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||''),visibility='contacts';
           if(!body&&!media||media.length>11184812||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
             const existing = await this.chat('story-list',me.pin,{});
@@ -474,7 +474,7 @@ export class Messenger {
         }
         if(req.method==='GET'){
           const peers = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('peers', me.pin) : [];
-          const visibility='(s.author=? OR s.visibility=\'public\' OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
+          const visibility='(s.author=? OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY && id) {
             if (!Number.isSafeInteger(id) || id<1) return reply({error:'Story not found'},404);
