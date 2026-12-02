@@ -51,7 +51,7 @@ await assert.rejects(rpc('list',bob,{after:0}));
 await db.exec('reset role; set role authenticated');
 await assert.rejects(rpc('list',bob,{after:0}));
 await db.exec('reset role; set role service_role');
-assert.equal((await rpc('capabilities',alice)).version,2);
+assert.equal((await rpc('capabilities',alice)).version,3);
 await db.exec('reset role');
 await rpc('delete-account-chat',alice);
 for(const t of ['messages','receipts','message_media','message_media_chunks','avatars','stories','story_chunks']){
