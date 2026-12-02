@@ -1518,7 +1518,6 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     var error by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<StoryItem?>(null) }
     var selectedData by remember { mutableStateOf("") }
-    var storyPublic by remember { mutableStateOf(false) }
     val comments = remember { mutableStateListOf<StoryComment>() }
     var commentText by remember { mutableStateOf("") }
     var commentBusy by remember { mutableStateOf(false) }
@@ -1561,26 +1560,19 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     }
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Pembaruan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text("Story • 24 jam", color = ClassicMuted, fontSize = 13.sp)
-        Text("Story kontak terlihat oleh teman yang pernah bertukar pesan dengan Anda. Story publik terlihat oleh semua pengguna BBMe. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
+        Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
         OutlinedTextField(caption, { caption = it.take(500) }, label = { Text("Tulis story") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
-        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-            Column(Modifier.weight(1f)) {
-                Text("Story publik")
-                Text(if (storyPublic) "Terlihat oleh semua pengguna BBMe" else "Hanya kontak yang pernah bertukar pesan", color = Color.Gray, fontSize = 12.sp)
-            }
-            Switch(checked = storyPublic, onCheckedChange = { storyPublic = it })
-        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !busy, onClick = { picker.launch("*/*") }) { Text(if (media.isEmpty()) "+ Foto / Video" else "Media dipilih") }
             if (media.isNotEmpty()) TextButton(onClick = { media = ""; mime = "" }) { Text("Hapus") }
             Spacer(Modifier.weight(1f))
-            Button(enabled = !busy && (caption.isNotBlank() || media.isNotEmpty()), onClick = { busy = true; error = ""; scope.launch { try { request("/stories", token, JSONObject().put("body", caption).put("mime", mime).put("media", media).put("visibility", if (storyPublic) "public" else "contacts")); caption = ""; mime = ""; media = ""; refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengirim story" } finally { busy = false } } }) { Text("Bagikan") }
+            Button(enabled = !busy && (caption.isNotBlank() || media.isNotEmpty()), onClick = { busy = true; error = ""; scope.launch { try { request("/stories", token, JSONObject().put("body", caption).put("mime", mime).put("media", media).put("visibility", "contacts")); caption = ""; mime = ""; media = ""; refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengirim story" } finally { busy = false } } }) { Text("Bagikan") }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(stories, key = { it.id }) { item ->
                 Card(Modifier.fillMaxWidth().clickable { selected = item; selectedData = ""; if (item.mime.isNotEmpty()) scope.launch { try { val j = request("/stories?id=" + item.id, token); if (selected?.id == item.id) selectedData = j.getString("media") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Media gagal dimuat" } } }) {
-                    Row(Modifier.fillMaxWidth().background(Color.White).padding(14.dp), verticalAlignment = Alignment.Top) { ClassicAvatar(item.name,42); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(item.name, fontWeight = FontWeight.Bold); if (item.visibility == "public") Text("Publik", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) } }
+                    Row(Modifier.fillMaxWidth().background(Color.White).padding(14.dp), verticalAlignment = Alignment.Top) { ClassicAvatar(item.name,42); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(item.name, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) } }
                 }
             }
         }
