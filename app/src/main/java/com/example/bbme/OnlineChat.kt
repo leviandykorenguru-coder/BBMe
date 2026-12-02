@@ -1,3 +1,6 @@
+Warning: truncated output (original token count: 52823)
+Total output lines: 1788
+
 package com.example.bbme
 
 import android.os.Bundle
@@ -604,171 +607,19 @@ internal object BbmeNotify {
         }
     }
     fun allowed(c: Context) = (Build.VERSION.SDK_INT < 33 || c.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED) && c.getSystemService(NotificationManager::class.java).areNotificationsEnabledCompat()
-    private fun NotificationManager.areNotificationsEnabledCompat() = Build.VERSION.SDK_INT < 24 || areNotificationsEnabled()
-    fun build(c: Context, channel: String, title: String, body: String): Notification {
-        val intent=Intent(c,OnlineActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_CLEAR_TOP or Intent.FLAG_ACTIVITY_SINGLE_TOP)
-        val pending=PendingIntent.getActivity(c,0,intent,PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
-        val builder=if(Build.VERSION.SDK_INT>=26) Notification.Builder(c,channel) else Notification.Builder(c)
-        val isCall=channel==BbmeAlerts.channel("call")
-        builder.setSmallIcon(R.drawable.bbme_logo).setContentTitle(title).setContentText(body).setContentIntent(pending).setAutoCancel(channel!="connection" && !isCall).setOngoing(channel=="connection" || isCall)
-        if(channel=="connection") {
-            val online = title == "online"
-            val color = if(online) android.graphics.Color.rgb(38, 204, 91) else android.graphics.Color.rgb(240, 68, 68)
-            val status = if(online) "🟢" else "🔴"
-            val view = android.widget.RemoteViews(c.packageName, android.R.layout.activity_list_item)
-            view.setViewVisibility(android.R.id.icon, android.view.View.GONE)
-            view.setTextViewText(android.R.id.text1, "●")
-            view.setTextColor(android.R.id.text1, color)
-            view.setTextViewTextSize(android.R.id.text1, android.util.TypedValue.COMPLEX_UNIT_SP, 22f)
-            builder.setSmallIcon(R.drawable.bbme_logo).setContentTitle(status).setContentText(null).setShowWhen(false).setOnlyAlertOnce(true)
-            if(Build.VERSION.SDK_INT>=24) {
-                builder.setCustomContentView(view).setCustomBigContentView(view).setStyle(Notification.DecoratedCustomViewStyle())
-            } else builder.setContent(view)
-        }
-        if(isCall) builder.setCategory(Notification.CATEGORY_CALL).setPriority(Notification.PRIORITY_MAX).setVisibility(Notification.VISIBILITY_PRIVATE).setOnlyAlertOnce(true).setFullScreenIntent(pending,true).setGroup("bbme_incoming_call"); if(isCall && Build.VERSION.SDK_INT>=26) builder.setTimeoutAfter(90000L)
-        if(Build.VERSION.SDK_INT<26 && channel!="connection" && !isCall) builder.setDefaults(Notification.DEFAULT_VIBRATE)
-        return builder.build()
-    }
-    fun start(c: Context) { if(allowed(c)) runCatching { val i=Intent(c,BbmeNotificationService::class.java); if(Build.VERSION.SDK_INT>=26)c.startForegroundService(i) else c.startService(i) } }
-}
-private object BbmePush {
-    fun register(c:Context) {
-        runCatching {
-            FirebaseMessaging.getInstance().token.addOnSuccessListener { token -> upload(c.applicationContext,token) }
-        }
-    }
-    fun upload(c:Context,deviceToken:String) {
-        val prefs=c.getSharedPreferences("online_account",Context.MODE_PRIVATE)
-        val session=prefs.getString("token",null) ?: return
-        CoroutineScope(Dispatchers.IO).launch {
-            repeat(4) {
-                if(prefs.getString("token",null)!=session)return@launch
-                try { request("/push-token",session,JSONObject().put("token",deviceToken)); return@launch }
-                catch(e:CancellationException){throw e} catch(_:Exception){delay(3000L*(it+1))}
-            }
-        }
-    }
-    fun hash(s:String):String = java.security.MessageDigest.getInstance("SHA-256").digest(s.toByteArray(Charsets.UTF_8)).joinToString("") { "%02x".format(it.toInt() and 255) }
-}
-class BbmeFirebaseService : FirebaseMessagingService() {
-    override fun onNewToken(token:String) { BbmePush.upload(applicationContext,token) }
-    override fun onMessageReceived(message:RemoteMessage) {
-        val data=message.data
-        val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
-        val pin=prefs.getString("pin",null) ?: return
-        val session=prefs.getString("token",null) ?: return
-        if(data["recipient"]!=pin || data["session"]!=BbmePush.hash("bbme-push:"+BbmePush.hash(session)))return
-        val kind=data["kind"] ?: return
-        val id=data["id"] ?: return
-        val c=applicationContext
-        runBlocking {
-            withContext(Dispatchers.Main) {
-                if(prefs.getString("token",null)!=session)return@withContext
-                BbmeNotify.ensure(c)
-                if(kind=="call_end") { BbmeAlerts.endById(c,id); return@withContext }
-                if(!BbmeNotify.allowed(c))return@withContext
-                if(kind=="call") {
-                    val created=data["created"]?.toLongOrNull() ?: return@withContext
-                    if(System.currentTimeMillis()-created>=90000L)return@withContext
-                    BbmeAlerts.observeCall(c,JSONObject().put("id",id).put("mode",data["mode"] ?: "audio").put("name","Kontak BBMe"))
-                } else if(kind=="message" || kind=="ping") {
-                    val mid=id.toLongOrNull() ?: return@withContext
-                    if(!BbmeNotify.visible && BbmeNotify.markAlert(c,pin,mid)){
-                        val title=if(kind=="ping") "PING!!!" else "Pesan baru BBMe"
-                        c.getSystemService(NotificationManager::class.java).notify((mid%2000000000L).toInt()+10000,BbmeNotify.build(c,BbmeAlerts.channel(kind),title,"Ketuk untuk membuka BBMe"))
-                        BbmeAlerts.play(c,kind)
+    private fun NotificationManager.areNotificationsEnabledCompat() = Build.VERSION.SDK_INT < 24 || areNotificationsEnabl…2823 tokens truncated…visible=false; super.onPause() }
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        if (!AppIntegrity.isOfficialBuild(this)) {
+            setContent {
+                MaterialTheme {
+                    Box(Modifier.fillMaxSize().padding(24.dp), contentAlignment = Alignment.Center) {
+                        Text("APK BBMe ini telah diubah atau tidak ditandatangani secara resmi. Instal versi resmi BBMe.", color = Color(0xFFB3261E), style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
+            return
         }
-    }
-}
-class BbmeNotificationService : Service() {
-    private val scope=CoroutineScope(SupervisorJob()+Dispatchers.Main.immediate)
-    private var poll: Job?=null
-    private var callPoll:Job?=null
-    private var connectionOnline = false
-    private fun updateConnection(online: Boolean) {
-        if (connectionOnline == online) return
-        connectionOnline = online
-        getSystemService(NotificationManager::class.java).notify(9001, BbmeNotify.build(this,"connection",if(online) "online" else "offline",""))
-    }
-    override fun onBind(intent: Intent?): IBinder? = null
-    override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        BbmeNotify.ensure(this)
-        startForeground(9001,BbmeNotify.build(this,"connection",if(connectionOnline) "online" else "offline",""))
-        if(callPoll?.isActive!=true) callPoll=scope.launch {
-            val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
-            var lastSuccess=android.os.SystemClock.elapsedRealtime()
-            while(isActive) {
-                val token=prefs.getString("token",null)
-                if(token.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { BbmeAlerts.clearCall(this@BbmeNotificationService); break }
-                // The visible screen owns call polling; Firebase wakes incoming calls in the background.
-                if (BbmeNotify.visible) { delay(1000L); continue }
-                try {
-                    val calls=request("/calls",token).getJSONArray("calls")
-                    updateConnection(true)
-                    BbmeAlerts.observeCall(this@BbmeNotificationService,calls.optJSONObject(0)); lastSuccess=android.os.SystemClock.elapsedRealtime()
-                } catch(e:CancellationException){throw e} catch(_:Exception){updateConnection(false); if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
-                delay(if (BbmeAlerts.isRinging()) 3000L else 300000L)
-            }
-        }
-        if(poll?.isActive!=true) poll=scope.launch {
-            val prefs=getSharedPreferences("online_account",Context.MODE_PRIVATE)
-            while(isActive) {
-                val token=prefs.getString("token",null); val pin=prefs.getString("pin",null)
-                if(token.isNullOrBlank() || pin.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { stopSelf(); break }
-                if (BbmeNotify.visible) { delay(1000L); continue }
-                val key="notify_cursor_"+pin; var cursor=prefs.getLong(key,-1L)
-                try {
-                    val rows=request("/messages?after="+maxOf(0L,cursor),token).getJSONArray("messages")
-                    val initial=cursor<0L
-                    for(i in 0 until rows.length()) {
-                        val m=rows.getJSONObject(i); val id=m.getLong("id"); val sender=m.getString("sender"); val body=m.getString("body"); val ping=body.trim().equals("PING!",true)
-                        if (!m.isNull("removed_id")) {
-                            val removed=m.getLong("removed_id")
-                            getSystemService(NotificationManager::class.java).cancel((removed%2000000000L).toInt()+10000)
-                            cursor=maxOf(cursor,id)
-                            continue
-                        }
-                        if(m.getString("recipient")==pin && !BbmeNotify.visible && (!initial || kotlin.math.abs(System.currentTimeMillis()-m.optLong("sent"))<120000L) && BbmeNotify.markAlert(this@BbmeNotificationService,pin,id)) {
-                            val name=runCatching { request("/contact?pin="+sender,token).optString("name",sender) }.getOrDefault(sender)
-                            val kind=if(ping) "ping" else "message"; getSystemService(NotificationManager::class.java).notify((id%2000000000L).toInt()+10000,BbmeNotify.build(this@BbmeNotificationService,BbmeAlerts.channel(kind),if(ping) "PING! dari "+name else name,if(body.startsWith("E2V1:")) "Pesan terenkripsi" else body)); BbmeAlerts.play(this@BbmeNotificationService,kind)
-                        }
-                        cursor=maxOf(cursor,id)
-                    }
-                    prefs.edit().putLong(key,maxOf(cursor,0L)).apply()
-                    if(rows.length()==100) { delay(100); continue }
-                } catch(e: CancellationException) { throw e } catch(_: Exception) {}
-                // Firebase delivers alerts immediately; this is only a missed-push reconciliation.
-                delay(300000L)
-            }
-        }
-        return START_NOT_STICKY
-    }
-    override fun onDestroy() { BbmeAlerts.clearCall(this); BbmeAlerts.stop("ping"); BbmeAlerts.stop("message"); scope.cancel(); super.onDestroy() }
-    override fun onTimeout(startId: Int, fgsType: Int) { stopSelf() }
-}
-class PlaybackAccess : android.service.notification.NotificationListenerService()
-
-private fun currentTrack(context: Context): String {
-    val sessionManager = context.getSystemService(android.media.session.MediaSessionManager::class.java) ?: return ""
-    val listener = android.content.ComponentName(context, PlaybackAccess::class.java)
-    val playing = sessionManager.getActiveSessions(listener).firstOrNull {
-        it.playbackState?.state == android.media.session.PlaybackState.STATE_PLAYING
-    } ?: return ""
-    val info = playing.metadata ?: return ""
-    val title = info.getString(android.media.MediaMetadata.METADATA_KEY_TITLE).orEmpty()
-    if (title.isBlank()) return ""
-    val artist = info.getString(android.media.MediaMetadata.METADATA_KEY_ARTIST).orEmpty()
-    return listOf(title, artist).filter { it.isNotBlank() }.joinToString(" — ").take(160)
-}
-
-class OnlineActivity : ComponentActivity() {
-    override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) { BbmeNotify.start(this); BbmePush.register(this) } }
-    override fun onPause() { BbmeNotify.visible=false; super.onPause() }
-    override fun onCreate(savedInstanceState: Bundle?) {
-        super.onCreate(savedInstanceState)
         BbmeNotify.ensure(this)
         setContent { MaterialTheme(colorScheme = lightColorScheme(primary = ClassicBlue, secondary = Color(0xFF237F91), background = ClassicPaper, surface = Color.White, onSurface = Color(0xFF25384B)), shapes = Shapes(small = RoundedCornerShape(8.dp), medium = RoundedCornerShape(12.dp), large = RoundedCornerShape(18.dp))) { OnlineRoot() } }
     }
