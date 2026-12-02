@@ -1,6 +1,6 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.10'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.11'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
 class ApiError extends Error {
@@ -71,6 +71,7 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS chat_groups(id TEXT PRIMARY KEY, name TEXT NOT NULL, owner TEXT NOT NULL, revision INTEGER NOT NULL DEFAULT 1, deleted INTEGER NOT NULL DEFAULT 0)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS group_members(group_id TEXT NOT NULL, pin TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id,pin))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS now_playing(pin TEXT PRIMARY KEY, title TEXT NOT NULL, expires INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS public_profiles(pin TEXT PRIMARY KEY, public INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS fcm_devices(pin TEXT PRIMARY KEY, session TEXT NOT NULL, token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
@@ -239,6 +240,20 @@ export class Messenger {
         else this.sql.exec('INSERT OR REPLACE INTO now_playing(pin,title,expires) VALUES (?,?,?)',me.pin,title,Date.now()+120000);
         return reply({ok:true});
       }
+      if (url.pathname === '/presence' && req.method === 'POST') {
+        this.sql.exec('INSERT INTO public_profiles(pin,last_seen) VALUES (?,?) ON CONFLICT(pin) DO UPDATE SET last_seen=excluded.last_seen',me.pin,Date.now());
+        return reply({ok:true});
+      }
+      if (url.pathname === '/public-profile' && req.method === 'POST') {
+        const pub = p.public === true ? 1 : 0;
+        this.sql.exec('INSERT INTO public_profiles(pin,public,last_seen) VALUES (?,?,?) ON CONFLICT(pin) DO UPDATE SET public=excluded.public,last_seen=excluded.last_seen',me.pin,pub,Date.now());
+        return reply({ok:true,public:pub===1});
+      }
+      if (url.pathname === '/public-users' && req.method === 'GET') {
+        const now = Date.now();
+        const rows = this.sql.exec('SELECT u.pin,u.name,pp.last_seen,(SELECT title FROM now_playing np WHERE np.pin=u.pin AND np.expires>?) AS playing FROM users u JOIN public_profiles pp ON pp.pin=u.pin WHERE pp.public=1 ORDER BY pp.last_seen DESC LIMIT 200',now).toArray();
+        return reply({users:rows.map(r=>({pin:r.pin,name:r.name,last_seen:r.last_seen,playing:r.playing||'',active:now-r.last_seen<300000})),active:rows.filter(r=>now-r.last_seen<300000).length,total:rows.length});
+      }
       if(url.pathname==='/push-token'&&req.method==='POST'){
         const session=await digest(token);
         if(p.action==='remove'){this.sql.exec('DELETE FROM fcm_devices WHERE pin=? AND session=?',me.pin,session);return reply({ok:true});}
@@ -360,6 +375,7 @@ export class Messenger {
             this.sql.exec('UPDATE chat_groups SET revision=revision+1,owner=?,deleted=CASE WHEN ?=1 THEN 1 ELSE deleted END WHERE id=?',group.owner===pin?(next?.pin||pin):group.owner,next?0:1,group.id);
           }
           this.sql.exec('DELETE FROM group_members WHERE pin=?',pin);
+          this.sql.exec('DELETE FROM public_profiles WHERE pin=?',pin);
           this.sql.exec('DELETE FROM users WHERE pin=?',pin);
         });
         return reply({ok:true});
