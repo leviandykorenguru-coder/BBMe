@@ -391,7 +391,8 @@ internal fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) nul
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 internal data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String, val playing: String = "", val lastSeen: Long = 0, val activeNow: Boolean = false)
-private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String)
+private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String, val visibility: String = "contacts")
+private data class StoryComment(val id: Long, val name: String, val body: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
 private enum class TextSendState { SENDING, FAILED }
 
@@ -860,6 +861,20 @@ private fun OnlineRoot() {
     var publicProfile by remember(publicPref) { mutableStateOf(prefs.getBoolean(publicPref, false)) }
     var sharePlayback by remember(playingPref) { mutableStateOf(prefs.getBoolean(playingPref, false)) }
     var playbackConsent by remember { mutableStateOf(false) }
+    suspend fun loadPublicUsers(token: String) {
+        publicBusy = true; publicError = ""
+        try {
+            val j = request("/public-users", token)
+            val arr = j.getJSONArray("users")
+            val list = mutableListOf<Peer>()
+            for (i in 0 until arr.length()) {
+                val u = arr.getJSONObject(i)
+                list.add(Peer(u.getString("pin"), u.getString("name"), if (u.isNull("playing")) "" else u.getString("playing"), u.optLong("last_seen", 0), u.optBoolean("active", false)))
+            }
+            publicUsers = list; publicActive = j.optInt("active", 0); publicTotal = j.optInt("total", list.size)
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { publicError = e.message ?: "Gagal memuat daftar pengguna" }
+        finally { publicBusy = false }
+    }
     LaunchedEffect(me?.token, sharePlayback) {
         if (me == null || !sharePlayback) return@LaunchedEffect
         var previous = ""
@@ -946,20 +961,6 @@ private fun OnlineRoot() {
         val arr = request("/contacts", token).getJSONArray("contacts")
         for (i in 0 until arr.length()) { val j = arr.getJSONObject(i); val p = Peer(j.getString("pin"), j.getString("name"), if (j.isNull("playing")) "" else j.getString("playing")); val index = peers.indexOfFirst { it.pin == p.pin }; if (index == -1) peers.add(p) else peers[index] = p }
         prefs.edit().putStringSet("peers", peers.map { it.pin + "|" + it.name }.toSet()).apply()
-    }
-    suspend fun loadPublicUsers(token: String) {
-        publicBusy = true; publicError = ""
-        try {
-            val j = request("/public-users", token)
-            val arr = j.getJSONArray("users")
-            val list = mutableListOf<Peer>()
-            for (i in 0 until arr.length()) {
-                val u = arr.getJSONObject(i)
-                list.add(Peer(u.getString("pin"), u.getString("name"), if (u.isNull("playing")) "" else u.getString("playing"), u.optLong("last_seen", 0), u.optBoolean("active", false)))
-            }
-            publicUsers = list; publicActive = j.optInt("active", 0); publicTotal = j.optInt("total", list.size)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { publicError = e.message ?: "Gagal memuat daftar pengguna" }
-        finally { publicBusy = false }
     }
     suspend fun sendOnline(target: String, body: String) {
         val token = me?.token ?: return
@@ -1517,9 +1518,14 @@ private fun OnlineStories(token: String, modifier: Modifier) {
     var error by remember { mutableStateOf("") }
     var selected by remember { mutableStateOf<StoryItem?>(null) }
     var selectedData by remember { mutableStateOf("") }
+    var storyPublic by remember { mutableStateOf(false) }
+    val comments = remember { mutableStateListOf<StoryComment>() }
+    var commentText by remember { mutableStateOf("") }
+    var commentBusy by remember { mutableStateOf(false) }
+    var commentError by remember { mutableStateOf("") }
     suspend fun refresh() {
         val arr = request("/stories", token).getJSONArray("stories")
-        val items = (0 until arr.length()).map { i -> val j = arr.getJSONObject(i); StoryItem(j.getLong("id"), j.getString("name"), j.getString("body"), j.getString("mime")) }
+        val items = (0 until arr.length()).map { i -> val j = arr.getJSONObject(i); StoryItem(j.getLong("id"), j.getString("name"), j.getString("body"), j.getString("mime"), j.optString("visibility", "contacts")) }
         stories.clear(); stories.addAll(items)
     }
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1545,27 +1551,42 @@ private fun OnlineStories(token: String, modifier: Modifier) {
         }
     }
     LaunchedEffect(token) { while (true) { try { refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Story gagal dimuat" }; delay(60000) } }
+    LaunchedEffect(selected?.id) {
+        comments.clear(); commentText = ""; commentError = ""
+        val item = selected ?: return@LaunchedEffect
+        try {
+            val arr = request("/story-comments?story_id=" + item.id, token).getJSONArray("comments")
+            for (i in 0 until arr.length()) { val j = arr.getJSONObject(i); comments.add(StoryComment(j.getLong("id"), j.optString("name", ""), j.getString("body"))) }
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { commentError = e.message ?: "Komentar gagal dimuat" }
+    }
     Column(modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text("Pembaruan", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold); Text("Story • 24 jam", color = ClassicMuted, fontSize = 13.sp)
-        Text("Terlihat oleh teman yang pernah bertukar pesan dengan Anda. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
+        Text("Story kontak terlihat oleh teman yang pernah bertukar pesan dengan Anda. Story publik terlihat oleh semua pengguna BBMe. Media maksimal 8 MB.", color = Color.Gray, fontSize = 12.sp)
         OutlinedTextField(caption, { caption = it.take(500) }, label = { Text("Tulis story") }, modifier = Modifier.fillMaxWidth(), maxLines = 3)
+        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text("Story publik")
+                Text(if (storyPublic) "Terlihat oleh semua pengguna BBMe" else "Hanya kontak yang pernah bertukar pesan", color = Color.Gray, fontSize = 12.sp)
+            }
+            Switch(checked = storyPublic, onCheckedChange = { storyPublic = it })
+        }
         Row(verticalAlignment = Alignment.CenterVertically) {
             TextButton(enabled = !busy, onClick = { picker.launch("*/*") }) { Text(if (media.isEmpty()) "+ Foto / Video" else "Media dipilih") }
             if (media.isNotEmpty()) TextButton(onClick = { media = ""; mime = "" }) { Text("Hapus") }
             Spacer(Modifier.weight(1f))
-            Button(enabled = !busy && (caption.isNotBlank() || media.isNotEmpty()), onClick = { busy = true; error = ""; scope.launch { try { request("/stories", token, JSONObject().put("body", caption).put("mime", mime).put("media", media)); caption = ""; mime = ""; media = ""; refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengirim story" } finally { busy = false } } }) { Text("Bagikan") }
+            Button(enabled = !busy && (caption.isNotBlank() || media.isNotEmpty()), onClick = { busy = true; error = ""; scope.launch { try { request("/stories", token, JSONObject().put("body", caption).put("mime", mime).put("media", media).put("visibility", if (storyPublic) "public" else "contacts")); caption = ""; mime = ""; media = ""; refresh() } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengirim story" } finally { busy = false } } }) { Text("Bagikan") }
         }
         if (error.isNotBlank()) Text(error, color = MaterialTheme.colorScheme.error)
         LazyColumn(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             items(stories, key = { it.id }) { item ->
                 Card(Modifier.fillMaxWidth().clickable { selected = item; selectedData = ""; if (item.mime.isNotEmpty()) scope.launch { try { val j = request("/stories?id=" + item.id, token); if (selected?.id == item.id) selectedData = j.getString("media") } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Media gagal dimuat" } } }) {
-                    Row(Modifier.fillMaxWidth().background(Color.White).padding(14.dp), verticalAlignment = Alignment.Top) { ClassicAvatar(item.name,42); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(item.name, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) } }
+                    Row(Modifier.fillMaxWidth().background(Color.White).padding(14.dp), verticalAlignment = Alignment.Top) { ClassicAvatar(item.name,42); Spacer(Modifier.width(12.dp)); Column(Modifier.weight(1f)) { Text(item.name, fontWeight = FontWeight.Bold); if (item.visibility == "public") Text("Publik", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold); Text(item.body.ifEmpty { if (item.mime.startsWith("video")) "Video" else "Foto" }); if (item.mime.isNotEmpty()) Text("Ketuk untuk membuka media", fontSize = 12.sp, color = Color.Gray) } }
                 }
             }
         }
     }
     selected?.let { item -> AlertDialog(onDismissRequest = { selected = null }, title = { Text(item.name) }, text = {
-        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+        Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text(item.body)
             if (item.mime.isNotEmpty() && selectedData.isEmpty()) Text("Memuat media…")
             if (selectedData.isNotEmpty() && item.mime.startsWith("image")) {
@@ -1576,6 +1597,24 @@ private fun OnlineStories(token: String, modifier: Modifier) {
                 val file = remember(selectedData) { File.createTempFile("story-", ".mp4", context.cacheDir).apply { writeBytes(Base64.decode(selectedData, Base64.DEFAULT)) } }
                 DisposableEffect(file) { onDispose { file.delete() } }
                 AndroidView(factory = { VideoView(it).apply { setVideoURI(Uri.fromFile(file)); setOnPreparedListener { player -> player.isLooping = false; start() } } }, modifier = Modifier.fillMaxWidth().height(240.dp))
+            }
+            HorizontalDivider()
+            Text("Komentar", fontWeight = FontWeight.Bold)
+            if (comments.isEmpty() && commentError.isBlank()) Text("Belum ada komentar.", color = Color.Gray, fontSize = 13.sp)
+            comments.forEach { c -> Text(c.name + ": " + c.body, fontSize = 14.sp) }
+            if (commentError.isNotBlank()) Text(commentError, color = MaterialTheme.colorScheme.error, fontSize = 13.sp)
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                OutlinedTextField(commentText, { commentText = it.take(500) }, label = { Text("Tulis komentar") }, modifier = Modifier.weight(1f), maxLines = 2, enabled = !commentBusy)
+                Spacer(Modifier.width(8.dp))
+                Button(enabled = !commentBusy && commentText.isNotBlank(), onClick = {
+                    val body = commentText.trim(); commentBusy = true; commentError = ""
+                    scope.launch {
+                        try {
+                            val j = request("/story-comments", token, JSONObject().put("story_id", item.id).put("body", body)).getJSONObject("comment")
+                            comments.add(StoryComment(j.getLong("id"), j.optString("name", ""), j.getString("body"))); commentText = ""
+                        } catch (e: CancellationException) { throw e } catch (e: Exception) { commentError = e.message ?: "Komentar gagal dikirim" } finally { commentBusy = false }
+                    }
+                }) { Text("Kirim") }
             }
         }
     }, confirmButton = { TextButton(onClick = { selected = null }) { Text("Tutup") } }) }
