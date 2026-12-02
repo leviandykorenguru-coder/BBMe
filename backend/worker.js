@@ -1,8 +1,11 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.10'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
+class ApiError extends Error {
+  constructor(status, code, message) { super(message); this.status=status; this.code=code; }
+}
 const hex = bytes => Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2,'0')).join('');
 const randomHex = n => hex(crypto.getRandomValues(new Uint8Array(n)));
 const hashPassword = async (password,salt) => {
@@ -31,18 +34,34 @@ async function firebaseAccess(env) {
 export class Messenger {
   async chat(action, actor, args = {}) {
     const key = this.env.SUPABASE_SERVICE_ROLE_KEY;
-    const response = await fetch('https://bzbwwewgyhycexqcvyrs.supabase.co/rest/v1/rpc/bbme_chat', {
-      method: 'POST',
-      headers: {
-        apikey: key,
-        Authorization: 'Bearer ' + key,
-        'Content-Type': 'application/json'
-      },
-      body: JSON.stringify({action, actor, args}),
-      signal: AbortSignal.timeout(15000)
-    });
-    if (!response.ok) throw new Error('Chat storage request failed');
-    return response.json();
+    if (!key) throw new ApiError(503,'SUPABASE_NOT_CONFIGURED','Penyimpanan chat belum dikonfigurasi');
+    let response;
+    try {
+      response = await fetch('https://bzbwwewgyhycexqcvyrs.supabase.co/rest/v1/rpc/bbme_chat', {
+        method: 'POST',
+        headers: {
+          apikey: key,
+          Authorization: 'Bearer ' + key,
+          'Content-Type': 'application/json'
+        },
+        body: JSON.stringify({action, actor, args}),
+        signal: AbortSignal.timeout(15000)
+      });
+    } catch (error) {
+      const timeout=error?.name==='TimeoutError'||error?.name==='AbortError';
+      console.error('Supabase request failed', {action,timeout,message:error?.message});
+      throw new ApiError(timeout?504:502,timeout?'SUPABASE_TIMEOUT':'SUPABASE_UNREACHABLE',timeout?'Penyimpanan chat terlalu lama merespons':'Penyimpanan chat tidak dapat dijangkau');
+    }
+    if (!response.ok) {
+      const detail=(await response.text().catch(()=>'' )).slice(0,500);
+      console.error('Supabase RPC rejected', {action,status:response.status,detail});
+      throw new ApiError(502,'SUPABASE_RPC_FAILED','Penyimpanan chat menolak permintaan');
+    }
+    try { return await response.json(); }
+    catch (error) {
+      console.error('Supabase returned invalid JSON', {action,message:error?.message});
+      throw new ApiError(502,'SUPABASE_INVALID_RESPONSE','Respons penyimpanan chat tidak valid');
+    }
   }
 
   constructor(ctx,env) {
@@ -481,7 +500,13 @@ export class Messenger {
         }
       }
       return reply({error:'Not found'},404);
-    }catch{return reply({error:'Server error'},500)}
+    }catch(error){
+      const requestId=req.headers.get('CF-Ray')||crypto.randomUUID();
+      const status=error instanceof ApiError?error.status:500;
+      const code=error instanceof ApiError?error.code:'WORKER_EXCEPTION';
+      console.error('BBMe request failed',{requestId,method:req.method,path:url.pathname,status,code,name:error?.name,message:error?.message,stack:error?.stack});
+      return reply({error:error instanceof ApiError?error.message:'Server error',code,requestId},status);
+    }
   }
 }
 
