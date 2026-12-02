@@ -1,6 +1,6 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.15'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.16'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
 class ApiError extends Error {
