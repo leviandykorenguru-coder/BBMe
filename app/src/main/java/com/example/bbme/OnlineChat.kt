@@ -283,7 +283,7 @@ private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
             }
         }
         AboutSection("Fitur Unggulan") {
-            listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan daftar pengguna publik", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
+            listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan Halaman Pengguna (ruang publik)", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
         }
         AboutSection("Keamanan & Privasi") {
             Text("Komunikasi ke server menggunakan HTTPS. Chat dan lampiran dienkripsi otomatis pada perangkat yang mendukung.", fontSize = 14.sp)
@@ -391,6 +391,7 @@ internal fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) nul
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 internal data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String, val playing: String = "", val lastSeen: Long = 0, val activeNow: Boolean = false)
+private data class RoomMsg(val id: Long, val username: String, val body: String, val buzz: Boolean, val created: Long)
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String, val visibility: String = "contacts")
 private data class StoryComment(val id: Long, val name: String, val body: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
@@ -807,11 +808,6 @@ private fun OnlineRoot() {
     var pinEntry by remember { mutableStateOf("") }
     var draft by remember { mutableStateOf("") }
     var emojiOpen by remember { mutableStateOf(false) }
-    var publicUsers by remember { mutableStateOf(listOf<Peer>()) }
-    var publicActive by remember { mutableStateOf(0) }
-    var publicTotal by remember { mutableStateOf(0) }
-    var publicBusy by remember { mutableStateOf(false) }
-    var publicError by remember { mutableStateOf("") }
     var active by remember { mutableStateOf<Peer?>(null) }
     var busy by remember { mutableStateOf(false) }
     var error by remember { mutableStateOf("") }
@@ -857,24 +853,8 @@ private fun OnlineRoot() {
         }
     }
     val playingPref = "share_playback_" + me?.pin.orEmpty()
-    val publicPref = "public_profile_" + me?.pin.orEmpty()
-    var publicProfile by remember(publicPref) { mutableStateOf(prefs.getBoolean(publicPref, false)) }
     var sharePlayback by remember(playingPref) { mutableStateOf(prefs.getBoolean(playingPref, false)) }
     var playbackConsent by remember { mutableStateOf(false) }
-    suspend fun loadPublicUsers(token: String) {
-        publicBusy = true; publicError = ""
-        try {
-            val j = request("/public-users", token)
-            val arr = j.getJSONArray("users")
-            val list = mutableListOf<Peer>()
-            for (i in 0 until arr.length()) {
-                val u = arr.getJSONObject(i)
-                list.add(Peer(u.getString("pin"), u.getString("name"), if (u.isNull("playing")) "" else u.getString("playing"), u.optLong("last_seen", 0), u.optBoolean("active", false)))
-            }
-            publicUsers = list; publicActive = j.optInt("active", 0); publicTotal = j.optInt("total", list.size)
-        } catch (e: CancellationException) { throw e } catch (e: Exception) { publicError = e.message ?: "Gagal memuat daftar pengguna" }
-        finally { publicBusy = false }
-    }
     LaunchedEffect(me?.token, sharePlayback) {
         if (me == null || !sharePlayback) return@LaunchedEffect
         var previous = ""
@@ -905,13 +885,49 @@ private fun OnlineRoot() {
             delay(60000)
         }
     }
-    LaunchedEffect(me?.token, tab) { if (me != null && tab == 4) loadPublicUsers(me.token) }
     val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
     val avatarTimes = remember { mutableMapOf<String, Long>() }
     var photoBusy by remember { mutableStateOf(false) }
     var photoPreview by remember { mutableStateOf(false) }
     var pingFrom by remember { mutableStateOf("") }
     var pingEvent by remember { mutableStateOf(0L) }
+    val roomMsgs = remember { mutableStateListOf<RoomMsg>() }
+    var roomActive by remember { mutableIntStateOf(0) }
+    var roomBusy by remember { mutableStateOf(false) }
+    var roomError by remember { mutableStateOf("") }
+    var roomInput by remember { mutableStateOf("") }
+    var roomLastId by remember { mutableLongStateOf(0L) }
+    val roomListState = rememberLazyListState()
+    suspend fun loadRoom(token: String) {
+        try {
+            val j = request("/public-room?after=" + roomLastId, token)
+            roomActive = j.optInt("active", 0)
+            val arr = j.getJSONArray("messages")
+            var buzzed = false
+            for (i in 0 until arr.length()) {
+                val m = arr.getJSONObject(i)
+                val rm = RoomMsg(m.getLong("id"), m.optString("username", ""), m.optString("body", ""), m.optBoolean("buzz", false), m.optLong("created", 0))
+                if (roomMsgs.none { it.id == rm.id }) roomMsgs.add(rm)
+                if (rm.id > roomLastId) roomLastId = rm.id
+                if (rm.buzz && rm.username != linkedUsername) buzzed = true
+            }
+            if (roomMsgs.size > 200) repeat(roomMsgs.size - 200) { roomMsgs.removeAt(0) }
+            if (buzzed) { pingFrom = "BUZZ!"; pingEvent = -System.nanoTime() }
+            roomError = ""
+        } catch (e: CancellationException) { throw e } catch (e: Exception) { roomError = e.message ?: "Gagal memuat ruang" }
+    }
+    suspend fun sendRoom(token: String, body: String, buzz: Boolean) {
+        roomBusy = true
+        try { request("/public-room", token, JSONObject().put("body", body).put("buzz", buzz)); loadRoom(token) }
+        catch (e: CancellationException) { throw e } catch (e: Exception) { roomError = e.message ?: "Gagal mengirim" }
+        finally { roomBusy = false }
+    }
+    LaunchedEffect(me?.token, tab) {
+        if (me == null || tab != 4) return@LaunchedEffect
+        loadRoom(me.token)
+        while (true) { delay(3000); loadRoom(me.token) }
+    }
+    LaunchedEffect(roomMsgs.size) { if (roomMsgs.isNotEmpty()) roomListState.animateScrollToItem(roomMsgs.lastIndex) }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if(granted) BbmeNotify.start(context) }
     LaunchedEffect(me?.token) {
         if(me==null) context.stopService(Intent(context,BbmeNotificationService::class.java))
@@ -947,7 +963,7 @@ private fun OnlineRoot() {
     }
     fun clearAccountState() {
         peers.clear(); messages.clear(); receipts.clear(); delivered.clear(); read.clear(); avatarPhotos.clear(); avatarTimes.clear(); pingFrom = ""; pingEvent = 0L
-        pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; incoming = null; call = null; pendingCall = null; options = null; draft = ""; search = ""; tab = 0; connected = false; publicUsers = emptyList(); publicActive = 0; publicTotal = 0; publicError = ""; emojiOpen = false
+        pinned = emptySet(); hidden = emptySet(); statusText = ""; active = null; incoming = null; call = null; pendingCall = null; options = null; draft = ""; search = ""; tab = 0; connected = false; roomMsgs.clear(); roomActive = 0; roomError = ""; roomInput = ""; roomLastId = 0L; emojiOpen = false
     }
     fun acceptAccount(j: JSONObject) {
         val a = Account(j.getString("pin"), j.getString("name"), j.getString("token"))
@@ -1152,27 +1168,34 @@ private fun OnlineRoot() {
                         }
                     }
                     2 -> OnlineStories(me.token, Modifier.weight(1f).fillMaxWidth())
-                    4 -> Column(Modifier.weight(1f).fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("Pengguna BBMe", style = MaterialTheme.typography.titleLarge)
-                        Text(publicActive.toString() + " aktif sekarang \u2022 " + publicTotal + " pengguna tampil publik", color = Color.Gray)
-                        Text("Pengguna yang memilih tampil publik. Ketuk nama untuk mulai mengobrol.", color = Color.Gray, fontSize = 13.sp)
-                        if (publicError.isNotBlank()) Text(publicError, color = Color(0xFFB3261E))
-                        Button(enabled = !publicBusy, onClick = { scope.launch { loadPublicUsers(me.token) } }, modifier = Modifier.fillMaxWidth()) { Text(if (publicBusy) "Memuat..." else "Muat ulang") }
-                        val others = publicUsers.filter { it.pin != me.pin }
-                        if (!publicBusy && others.isEmpty()) Text("Belum ada pengguna lain yang tampil publik. Nyalakan \u201cTampil di daftar pengguna publik\u201d di tab Profil supaya pengguna lain bisa menemukanmu.")
-                        LazyColumn(Modifier.weight(1f)) {
-                            items(others, key = { it.pin }) { p ->
-                                Row(Modifier.fillMaxWidth().clickable { if (peers.none { it.pin == p.pin }) addPeer(Peer(p.pin, p.name, p.playing)); showChat(peers.firstOrNull { it.pin == p.pin } ?: Peer(p.pin, p.name, p.playing)) }.padding(vertical = 10.dp), verticalAlignment = Alignment.CenterVertically) {
-                                    ClassicAvatar(p.name, 50, avatarPhotos[p.pin])
-                                    Spacer(Modifier.width(12.dp))
-                                    Column(Modifier.weight(1f)) {
-                                        Text(p.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                                        Text(if (p.playing.isNotBlank()) "\u266a " + p.playing else if (p.activeNow) "\u25cf Aktif sekarang" else p.pin, color = if (p.activeNow && p.playing.isBlank()) Color(0xFF237F91) else Color.Gray, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    4 -> Column(Modifier.weight(1f).fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Text("HALAMAN PENGGUNA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ClassicBlue)
+                        Text("\u25cf " + roomActive + " aktif sekarang", color = Color(0xFF237F91), fontSize = 13.sp)
+                        if (roomError.isNotBlank()) Text(roomError, color = Color(0xFFB3261E), fontSize = 13.sp)
+                        LazyColumn(Modifier.weight(1f), state = roomListState) {
+                            items(roomMsgs, key = { it.id }) { m ->
+                                if (m.buzz) {
+                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
+                                        Text("\u26a1 BUZZ!", color = Color(0xFF8A5A00), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.background(Color(0xFFFFD968), RoundedCornerShape(50)).padding(horizontal = 14.dp, vertical = 4.dp))
                                     }
-                                    if (peers.none { it.pin == p.pin }) Text("Baru", color = ClassicBlue, fontSize = 12.sp, fontWeight = FontWeight.Bold)
+                                } else {
+                                    Column(Modifier.padding(vertical = 3.dp)) {
+                                        Text(m.username + ":", color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold, fontSize = 15.sp)
+                                        Text(m.body, fontSize = 15.sp)
+                                        if (m.created > 0) Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(m.created)), color = Color.Gray, fontSize = 11.sp)
+                                    }
                                 }
-                                HorizontalDivider()
                             }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            listOf("\uD83D\uDE05", "\uD83D\uDE00", "\uD83D\uDE09", "\uD83D\uDE1B", "\uD83D\uDE22", "\uD83D\uDE0D", "\uD83D\uDE21", "\uD83D\uDC4D").forEach { e ->
+                                Text(e, fontSize = 22.sp, modifier = Modifier.clickable { roomInput += e }.padding(2.dp))
+                            }
+                        }
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedTextField(value = roomInput, onValueChange = { roomInput = it }, placeholder = { Text("Ketik pesan...") }, modifier = Modifier.weight(1f), singleLine = true)
+                            Button(enabled = !roomBusy && roomInput.isNotBlank(), onClick = { val b = roomInput.trim(); roomInput = ""; scope.launch { sendRoom(me.token, b, false) } }) { Text("Send") }
+                            Button(enabled = !roomBusy, onClick = { pingFrom = "BUZZ!"; pingEvent = -System.nanoTime(); scope.launch { sendRoom(me.token, "", true) } }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF57C00))) { Text("PING") }
                         }
                     }
                     5 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -1225,16 +1248,6 @@ private fun OnlineRoot() {
                                         catch (_: Exception) { error = "Status sebelumnya akan kedaluwarsa dalam dua menit." }
                                     }
                                 }
-                            })
-                        }
-                        Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-                            Column(Modifier.weight(1f)) {
-                                Text("Tampil di daftar pengguna publik")
-                                Text("Nama, PIN dan status aktifmu terlihat oleh semua pengguna BBMe di tab Pengguna.", color = Color.Gray, fontSize = 12.sp)
-                            }
-                            Switch(checked = publicProfile, onCheckedChange = { value ->
-                                publicProfile = value; prefs.edit().putBoolean(publicPref, value).apply()
-                                scope.launch { try { request("/public-profile", me.token, JSONObject().put("public", value)) } catch (e: CancellationException) { throw e } catch (_: Exception) { } }
                             })
                         }
                         if (playbackConsent) AlertDialog(
