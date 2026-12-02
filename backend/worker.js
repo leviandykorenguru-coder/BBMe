@@ -306,8 +306,7 @@ export class Messenger {
           const pin=String(url.searchParams.get('pin')||me.pin).toUpperCase();
           if(pin!==me.pin&&!this.sql.exec('SELECT 1 FROM contacts WHERE owner=? AND peer=? UNION ALL SELECT 1 FROM messages WHERE (sender=? AND recipient=?) OR (sender=? AND recipient=?) LIMIT 1',me.pin,pin,me.pin,pin,pin,me.pin).toArray().length && !(this.env.SUPABASE_SERVICE_ROLE_KEY && (await this.chat('peers', me.pin)).includes(pin)))return reply({error:'Kontak tidak ditemukan'},404);
           const remote = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('avatar-get',me.pin,{pin}) : null;
-          // Keep existing profile photos visible until they are reconciled; an explicit blank remote photo wins.
-          const row=remote || this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0};
+          const row=this.env.SUPABASE_SERVICE_ROLE_KEY ? (remote || {media:'',updated:0}) : (this.sql.exec('SELECT media,updated FROM avatars WHERE pin=?',pin).toArray()[0]||{media:'',updated:0});
           if(url.searchParams.has('since')&&Number(url.searchParams.get('since'))===row.updated)return reply({updated:row.updated,unchanged:true});
           return reply(row);
         }
@@ -431,8 +430,7 @@ export class Messenger {
           if(!body&&!media||media.length>11184812||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
             const existing = await this.chat('story-list',me.pin,{});
-            const legacyCount = this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=? AND created>?',me.pin,cutoff).toArray()[0].n;
-            if (existing.filter(item=>item.author===me.pin).length+legacyCount>=5) return reply({error:'Maximum 5 stories per day'},429);
+            if (existing.filter(item=>item.author===me.pin).length>=5) return reply({error:'Maximum 5 stories per day'},429);
             return reply(await this.chat('story-send',me.pin,{body,mime,media}),201);
           }
           if(this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=?',me.pin).toArray()[0].n>=5)return reply({error:'Maximum 5 stories per day'},429);
@@ -442,17 +440,15 @@ export class Messenger {
           const peers = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('peers', me.pin) : [];
           const visibility='(s.author=? OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
-          const legacyPeers = this.sql.exec('SELECT recipient AS peer FROM messages WHERE sender=? UNION SELECT sender FROM messages WHERE recipient=?',me.pin,me.pin).toArray().map(row=>row.peer);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY && id) {
             if (!Number.isSafeInteger(id) || id<1) return reply({error:'Story not found'},404);
-            const remote=await this.chat('story-media',me.pin,{id,legacyPeers});
-            if(remote)return reply(remote);
+            const remote=await this.chat('story-media',me.pin,{id});
+            return remote?reply(remote):reply({error:'Story not found'},404);
           }
           if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
-          const legacy=this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray();
-          if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({stories:legacy});
-          const remote=await this.chat('story-list',me.pin,{legacyPeers});
-          const merged=new Map(legacy.map(item=>[item.id,item]));
+          if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()});
+          const remote=await this.chat('story-list',me.pin,{});
+          const merged=new Map();
           for(const item of remote){
             const author=this.sql.exec('SELECT name FROM users WHERE pin=?',item.author).toArray()[0];
             if(author)merged.set(item.id,{...item,name:author.name});
