@@ -1185,13 +1185,10 @@ private fun OnlineRoot() {
                         LazyColumn(Modifier.weight(1f), state = roomListState) {
                             items(roomMsgs, key = { it.id }) { m ->
                                 if (m.buzz) {
-                                    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), horizontalArrangement = Arrangement.Center) {
-                                        Text("\u26a1 BUZZ!", color = Color(0xFF8A5A00), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.background(Color(0xFFFFD968), RoundedCornerShape(50)).padding(horizontal = 14.dp, vertical = 4.dp))
-                                    }
+                                    Text("\u26a1 BUZZ!", color = Color(0xFF8A5A00), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(vertical = 3.dp))
                                 } else {
                                     Column(Modifier.padding(vertical = 3.dp)) {
-                                        Text(m.username + ":", color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                        if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
+                                        Text(androidx.compose.ui.text.buildAnnotatedString { withStyle(androidx.compose.ui.text.SpanStyle(color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold)) { append(m.username + ":") }; if (m.body.isNotBlank()) append(" " + m.body) }, fontSize = 15.sp)
                                         if (m.media.isNotBlank()) { val img = remember(m.id) { decodeAvatar(m.media) }; if (img != null) Image(img, contentDescription = "Gambar ruang publik", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop) }
                                         if (m.created > 0) Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(m.created)), color = Color.Gray, fontSize = 11.sp)
                                     }
@@ -1204,9 +1201,9 @@ private fun OnlineRoot() {
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Button(enabled = !roomBusy, onClick = { roomPicker.launch("image/*") }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5B7C99))) { Text("\uD83D\uDDBC") }
                             OutlinedTextField(value = roomInput, onValueChange = { roomInput = it }, placeholder = { Text("Ketik pesan...") }, modifier = Modifier.weight(1f), singleLine = true)
-                            Button(enabled = !roomBusy && roomInput.isNotBlank(), onClick = { val b = roomInput.trim(); roomInput = ""; scope.launch { sendRoom(me.token, b, false) } }) { Text("Send") }
+                            Button(enabled = !roomBusy, onClick = { roomPicker.launch("image/*") }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5B7C99))) { Text("\uD83D\uDDBC") }
+                            Button(enabled = !roomBusy && roomInput.isNotBlank(), onClick = { val b = roomInput.trim(); roomInput = ""; scope.launch { sendRoom(me.token, b, false) } }) { Text("Kirim") }
                             Button(enabled = !roomBusy, onClick = { pingFrom = "BUZZ!"; pingEvent = -System.nanoTime(); scope.launch { sendRoom(me.token, "", true) } }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF57C00))) { Text("PING") }
                         }
                     }
