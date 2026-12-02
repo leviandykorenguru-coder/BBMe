@@ -286,7 +286,7 @@ private fun AboutBBMe(connected: Boolean, modifier: Modifier = Modifier) {
             }
         }
         AboutSection("Fitur Unggulan") {
-            listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan Halaman Pengguna (ruang publik)", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
+            listOf("Identitas PIN unik", "Akun username dan sandi serta kode pemulihan", "Pesan instan dan status diterima / dibaca", "PING!!! dengan suara, getaran dan efek layar", "Panggilan suara dan video (beta)", "Berbagi foto dan video", "Story dan pembaruan status", "Sematkan percakapan dan Rubrik (Ruang Publik)", "21 nada tambahan Pos-El serta pilihan nada BBMe").forEach { Text("• " + it, fontSize = 14.sp) }
         }
         AboutSection("Keamanan & Privasi") {
             Text("Komunikasi ke server menggunakan HTTPS. Chat dan lampiran dienkripsi otomatis pada perangkat yang mendukung.", fontSize = 14.sp)
@@ -1186,7 +1186,7 @@ private fun OnlineRoot() {
                     2 -> OnlineStories(me.token, Modifier.weight(1f).fillMaxWidth())
                     4 -> Column(Modifier.weight(1f).fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         Column(Modifier.fillMaxWidth().background(ClassicBlue, RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)).padding(horizontal = 16.dp, vertical = 12.dp)) {
-                            Text("HALAMAN PENGGUNA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("RUBRIK (RUANG PUBLIK)", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
                             Text("\u25cf " + roomActive + " aktif sekarang", color = Color(0xFFD6F5D6), fontSize = 13.sp)
                         }
                         if (roomError.isNotBlank()) Text(roomError, color = Color(0xFFB3261E), fontSize = 13.sp)
@@ -1290,7 +1290,7 @@ private fun OnlineRoot() {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            listOf(7 to "Grup", 2 to "Story / pembaruan", 4 to "Halaman Pengguna", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
+                            listOf(7 to "Grup", 2 to "Story / pembaruan", 4 to "Rubrik (Ruang Publik)", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
                                 DropdownMenuItem(text = { Text(title) }, onClick = { tab = index; menuOpen = false; search = ""; error = "" })
                             }
                         }
