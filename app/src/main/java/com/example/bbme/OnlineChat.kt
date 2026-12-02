@@ -1290,7 +1290,7 @@ private fun OnlineRoot() {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            listOf(7 to "Grup", 2 to "Story / pembaruan", 4 to "Pengguna", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
+                            listOf(7 to "Grup", 2 to "Story / pembaruan", 4 to "Halaman Pengguna", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
                                 DropdownMenuItem(text = { Text(title) }, onClick = { tab = index; menuOpen = false; search = ""; error = "" })
                             }
                         }
