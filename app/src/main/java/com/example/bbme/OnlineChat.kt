@@ -711,7 +711,7 @@ class BbmeNotificationService : Service() {
                 // The visible screen owns call polling; Firebase wakes incoming calls in the background.
                 if (BbmeNotify.visible) {
                     try { request("/health",token); updateConnection(true) } catch(e:CancellationException){throw e} catch(_:Exception){ updateConnection(false) }
-                    delay(30000L); continue
+                    delay(120000L); continue
                 }
                 var failed=false
                 try {
@@ -890,7 +890,7 @@ private fun OnlineRoot() {
         if (me == null) return@LaunchedEffect
         while (true) {
             try { request("/presence", me.token, JSONObject()) } catch (e: CancellationException) { throw e } catch (_: Exception) { }
-            delay(60000)
+            delay(120000)
         }
     }
     val avatarPhotos = remember { mutableStateMapOf<String, ImageBitmap>() }
@@ -933,7 +933,10 @@ private fun OnlineRoot() {
     LaunchedEffect(me?.token, tab) {
         if (me == null || tab != 4) return@LaunchedEffect
         loadRoom(me.token)
-        while (true) { delay(3000); loadRoom(me.token) }
+        while (true) {
+            delay(if (roomError.isBlank()) 30000L else 120000L)
+            if (BbmeNotify.visible) loadRoom(me.token)
+        }
     }
     LaunchedEffect(roomMsgs.size) { if (roomMsgs.isNotEmpty()) roomListState.animateScrollToItem(roomMsgs.lastIndex) }
     val roomPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
@@ -1061,7 +1064,7 @@ private fun OnlineRoot() {
                     val rs = request("/receipts?ids=" + batch.joinToString(","), me.token).getJSONArray("receipts")
                     for (i in 0 until rs.length()) { val item = rs.getJSONObject(i); receipts[item.getLong("id")] = if (item.getLong("read_at") > 0) 2 else 1 }
                 }
-                delay(if (array.length() == 100) 500L else 15000L)
+                delay(if (array.length() == 100) 500L else if (active != null) 15000L else 60000L)
             } catch (e: CancellationException) { throw e } catch (e: Exception) { connected = false; delay(60000) }
         }
     }
