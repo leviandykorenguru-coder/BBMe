@@ -58,7 +58,10 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.sp
@@ -706,13 +709,17 @@ class BbmeNotificationService : Service() {
                 val token=prefs.getString("token",null)
                 if(token.isNullOrBlank() || !BbmeNotify.allowed(this@BbmeNotificationService)) { BbmeAlerts.clearCall(this@BbmeNotificationService); break }
                 // The visible screen owns call polling; Firebase wakes incoming calls in the background.
-                if (BbmeNotify.visible) { delay(1000L); continue }
+                if (BbmeNotify.visible) {
+                    try { request("/health",token); updateConnection(true) } catch(e:CancellationException){throw e} catch(_:Exception){ updateConnection(false) }
+                    delay(30000L); continue
+                }
+                var failed=false
                 try {
                     val calls=request("/calls",token).getJSONArray("calls")
                     updateConnection(true)
                     BbmeAlerts.observeCall(this@BbmeNotificationService,calls.optJSONObject(0)); lastSuccess=android.os.SystemClock.elapsedRealtime()
-                } catch(e:CancellationException){throw e} catch(_:Exception){updateConnection(false); if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
-                delay(if (BbmeAlerts.isRinging()) 3000L else 300000L)
+                } catch(e:CancellationException){throw e} catch(_:Exception){failed=true; updateConnection(false); if(android.os.SystemClock.elapsedRealtime()-lastSuccess>15000) BbmeAlerts.clearCall(this@BbmeNotificationService)}
+                delay(if (BbmeAlerts.isRinging()) 3000L else if (failed) 15000L else 300000L)
             }
         }
         if(poll?.isActive!=true) poll=scope.launch {
@@ -740,8 +747,9 @@ class BbmeNotificationService : Service() {
                         cursor=maxOf(cursor,id)
                     }
                     prefs.edit().putLong(key,maxOf(cursor,0L)).apply()
+                    updateConnection(true)
                     if(rows.length()==100) { delay(100); continue }
-                } catch(e: CancellationException) { throw e } catch(_: Exception) {}
+                } catch(e: CancellationException) { throw e } catch(_: Exception) { updateConnection(false) }
                 // Firebase delivers alerts immediately; this is only a missed-push reconciliation.
                 delay(300000L)
             }
@@ -1188,7 +1196,7 @@ private fun OnlineRoot() {
                                     Text("\u26a1 BUZZ!", color = Color(0xFF8A5A00), fontWeight = FontWeight.Bold, fontSize = 15.sp, modifier = Modifier.padding(vertical = 3.dp))
                                 } else {
                                     Column(Modifier.padding(vertical = 3.dp)) {
-                                        Text(androidx.compose.ui.text.buildAnnotatedString { withStyle(androidx.compose.ui.text.SpanStyle(color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold)) { append(m.username + ":") }; if (m.body.isNotBlank()) append(" " + m.body) }, fontSize = 15.sp)
+                                        Text(buildAnnotatedString { withStyle(SpanStyle(color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold)) { append(m.username + ":") }; if (m.body.isNotBlank()) append(" " + m.body) }, fontSize = 15.sp)
                                         if (m.media.isNotBlank()) { val img = remember(m.id) { decodeAvatar(m.media) }; if (img != null) Image(img, contentDescription = "Gambar ruang publik", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop) }
                                         if (m.created > 0) Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(m.created)), color = Color.Gray, fontSize = 11.sp)
                                     }
