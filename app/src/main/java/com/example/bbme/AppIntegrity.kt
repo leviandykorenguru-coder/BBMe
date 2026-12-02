@@ -24,7 +24,7 @@ internal object AppIntegrity {
                 @Suppress("DEPRECATION")
                 info.signatures
             }
-            certificates.any { certificate ->
+            certificates.orEmpty().any { certificate ->
                 MessageDigest.getInstance("SHA-256").digest(certificate.toByteArray())
                     .joinToString("") { byte -> "%02x".format(byte) } == expected
             }
