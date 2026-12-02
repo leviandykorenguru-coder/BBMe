@@ -63,7 +63,7 @@ internal fun GroupsScreen(me: Account, modifier: Modifier = Modifier) {
     fun open(id:String){launchTask {rows.clear();receipts.clear();selected=emptySet();draft="";sendingText="";sendFailed=false;refreshGroup(id)}}
     fun close(){group=null;details=false;selected=emptySet();rows.clear();draft="";sendingText=""}
     BackHandler(group!=null || details){if(details)details=false else close()}
-    LaunchedEffect(me.token){while(true){if(BbmeNotify.visible)try{refreshGroups()}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Gagal memuat grup"};delay(30000)}}
+    LaunchedEffect(me.token){while(true){if(BbmeNotify.visible)try{refreshGroups()}catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Gagal memuat grup"};delay(120000)}}
     LaunchedEffect(me.token,gid){
         if(gid.isEmpty())return@LaunchedEffect
         var cursor=0L;var lastMembers=0L
@@ -71,7 +71,7 @@ internal fun GroupsScreen(me: Account, modifier: Modifier = Modifier) {
         while(true){
             if(!BbmeNotify.visible){delay(1000);continue}
             try{
-                if(System.currentTimeMillis()-lastMembers>15000){refreshGroup(gid);lastMembers=System.currentTimeMillis()}
+                if(System.currentTimeMillis()-lastMembers>60000){refreshGroup(gid);lastMembers=System.currentTimeMillis()}
                 val page=request("/group-messages?id=$gid&after=$cursor",me.token).getJSONArray("messages").objects()
                 for(row in page){
                     val id=row.getLong("id");cursor=maxOf(cursor,id)
@@ -85,8 +85,8 @@ internal fun GroupsScreen(me: Account, modifier: Modifier = Modifier) {
                 if(!details)for(batch in reading.chunked(100)){request("/receipts",me.token,JSONObject().put("kind","read").put("ids",JSONArray(batch)));read.addAll(batch)}
                 val outgoing=rows.filter{it.getString("sender")==me.pin && receipts[it.getLong("id")]!=2}.map{it.getLong("id")}
                 for(batch in outgoing.chunked(100))for(r in request("/receipts?ids="+batch.joinToString(","),me.token).getJSONArray("receipts").objects())receipts[r.getLong("id")]=if(r.getLong("read_at")>0)2 else 1
-                delay(if(page.size==100)100L else 3000L)
-            }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Sinkronisasi grup gagal";delay(5000)}
+                delay(if(page.size==100)100L else 15000L)
+            }catch(e:CancellationException){throw e}catch(e:Exception){error=e.message?:"Sinkronisasi grup gagal";delay(60000)}
         }
     }
     suspend fun send(body:String,uri:Uri?=null){
