@@ -1,6 +1,6 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.11'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.12'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
 class ApiError extends Error {
@@ -87,7 +87,8 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS receipts(message_id INTEGER PRIMARY KEY, delivered INTEGER NOT NULL, read_at INTEGER NOT NULL DEFAULT 0)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS avatars(pin TEXT PRIMARY KEY, media TEXT NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS story_chunks(story_id INTEGER NOT NULL, part INTEGER NOT NULL, media TEXT NOT NULL, PRIMARY KEY(story_id,part))');
-    this.sql.exec('CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, body TEXT NOT NULL, mime TEXT NOT NULL, media TEXT NOT NULL, created INTEGER NOT NULL)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS stories(id INTEGER PRIMARY KEY AUTOINCREMENT, author TEXT NOT NULL, body TEXT NOT NULL, mime TEXT NOT NULL, media TEXT NOT NULL, created INTEGER NOT NULL, visibility TEXT NOT NULL DEFAULT \'contacts\')');
+    try { this.sql.exec("ALTER TABLE stories ADD COLUMN visibility TEXT NOT NULL DEFAULT 'contacts'"); } catch (_) {}
     this.sql.exec("CREATE TABLE IF NOT EXISTS calls(id TEXT PRIMARY KEY, caller TEXT NOT NULL, callee TEXT NOT NULL, mode TEXT NOT NULL, offer TEXT NOT NULL, answer TEXT NOT NULL DEFAULT '', state TEXT NOT NULL, created INTEGER NOT NULL)");
   }
   push(pin,data) {
@@ -461,19 +462,19 @@ export class Messenger {
         this.sql.exec('DELETE FROM story_chunks WHERE story_id IN (SELECT id FROM stories WHERE created<=?)',cutoff);
         this.sql.exec('DELETE FROM stories WHERE created<=?',cutoff);
         if(req.method==='POST'){
-          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||'');
+          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',mime=String(p.mime||''),media=String(p.media||''),visibility=p.visibility==='public'?'public':'contacts';
           if(!body&&!media||media.length>11184812||media&&(!['image/jpeg','image/png','image/webp','video/mp4'].includes(mime)||!/^[A-Za-z0-9+/=]+$/.test(media)))return reply({error:'Invalid story or media too large'},400);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY) {
             const existing = await this.chat('story-list',me.pin,{});
             if (existing.filter(item=>item.author===me.pin).length>=5) return reply({error:'Maximum 5 stories per day'},429);
-            return reply(await this.chat('story-send',me.pin,{body,mime,media}),201);
+            return reply(await this.chat('story-send',me.pin,{body,mime,media,visibility}),201);
           }
           if(this.sql.exec('SELECT COUNT(*) AS n FROM stories WHERE author=?',me.pin).toArray()[0].n>=5)return reply({error:'Maximum 5 stories per day'},429);
-          const item=this.storage.transactionSync(()=>{const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created) VALUES (?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'','',Date.now()).toArray()[0];for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO story_chunks VALUES (?,?,?)',item.id,i/500000,media.slice(i,i+500000));return item;});return reply(item,201);
+          const item=this.storage.transactionSync(()=>{const item=this.sql.exec('INSERT INTO stories(author,body,mime,media,created,visibility) VALUES (?,?,?,?,?,?) RETURNING id,created',me.pin,body,media?mime:'','',Date.now(),visibility).toArray()[0];for(let i=0;i<media.length;i+=500000)this.sql.exec('INSERT INTO story_chunks VALUES (?,?,?)',item.id,i/500000,media.slice(i,i+500000));return item;});return reply(item,201);
         }
         if(req.method==='GET'){
           const peers = this.env.SUPABASE_SERVICE_ROLE_KEY ? await this.chat('peers', me.pin) : [];
-          const visibility='(s.author=? OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
+          const visibility='(s.author=? OR s.visibility=\'public\' OR s.author IN (SELECT value FROM json_each(?)) OR EXISTS(SELECT 1 FROM messages m WHERE (m.sender=? AND m.recipient=s.author) OR (m.recipient=? AND m.sender=s.author)))';
           const id=Number(url.searchParams.get('id')||0);
           if (this.env.SUPABASE_SERVICE_ROLE_KEY && id) {
             if (!Number.isSafeInteger(id) || id<1) return reply({error:'Story not found'},404);
@@ -481,7 +482,7 @@ export class Messenger {
             return remote?reply(remote):reply({error:'Story not found'},404);
           }
           if(id){const row=this.sql.exec('SELECT s.media,s.mime FROM stories s WHERE s.id=? AND s.created>? AND '+visibility,id,cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()[0];if(!row)return reply({error:'Story not found'},404);if(!row.media&&row.mime)row.media=this.sql.exec('SELECT media FROM story_chunks WHERE story_id=? ORDER BY part',id).toArray().map(c=>c.media).join('');return reply(row);}
-          if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()});
+          if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({stories:this.sql.exec('SELECT s.id,s.author,u.name,s.body,s.mime,s.created,s.visibility FROM stories s JOIN users u ON u.pin=s.author WHERE s.created>? AND '+visibility+' ORDER BY s.created DESC LIMIT 100',cutoff,me.pin,JSON.stringify(peers),me.pin,me.pin).toArray()});
           const remote=await this.chat('story-list',me.pin,{});
           const merged=new Map();
           for(const item of remote){
@@ -489,6 +490,23 @@ export class Messenger {
             if(author)merged.set(item.id,{...item,name:author.name});
           }
           return reply({stories:[...merged.values()].sort((a,b)=>b.created-a.created || b.id-a.id).slice(0,100)});
+        }
+      }
+      if(url.pathname==='/story-comments'){
+        if (!this.env.SUPABASE_SERVICE_ROLE_KEY) return reply({error:'Komentar memerlukan penyimpanan Supabase'},503);
+        if(req.method==='POST'){
+          const storyId=Number(p.story_id||0);
+          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'';
+          if(!Number.isSafeInteger(storyId)||storyId<1||!body)return reply({error:'Komentar tidak valid'},400);
+          const comment=await this.chat('story-comment-send',me.pin,{story_id:storyId,body});
+          return reply({comment:{...comment,name:me.name}},201);
+        }
+        if(req.method==='GET'){
+          const storyId=Number(url.searchParams.get('story_id')||0);
+          if(!Number.isSafeInteger(storyId)||storyId<1)return reply({error:'Story not found'},404);
+          const remote=await this.chat('story-comment-list',me.pin,{story_id:storyId});
+          const comments=(Array.isArray(remote)?remote:[]).map(c=>{const author=this.sql.exec('SELECT name FROM users WHERE pin=?',c.author).toArray()[0];return {...c,name:author?author.name:c.author};});
+          return reply({comments});
         }
       }
       // WebRTC signaling: offer/answer SDP are shared only between the two PINs.
