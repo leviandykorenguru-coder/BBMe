@@ -56,8 +56,18 @@ jobs:
           version="$(grep -oP 'versionName = "\K[^"]+' app/build.gradle.kts | head -n 1)"
           test -n "$version"
           tag="v$version"
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" "$RUNNER_TEMP/BBMe.apk" --clobber
-          else
-            gh release create "$tag" "$RUNNER_TEMP/BBMe.apk" --title "BBMe $version" --notes "BBMe $version — APK resmi. Unduh BBMe.apk lalu pasang sebagai pembaruan tanpa menghapus aplikasi lama." --target "$GITHUB_SHA"
+          if ! gh release view "$tag" >/dev/null 2>&1; then
+            gh release create "$tag" --title "BBMe $version" --notes "BBMe $version — APK resmi. Unduh BBMe.apk lalu pasang sebagai pembaruan tanpa menghapus aplikasi lama." --target "$GITHUB_SHA" --draft
           fi
+          for attempt in 1 2 3; do
+            if gh release upload "$tag" "$RUNNER_TEMP/BBMe.apk" --clobber; then
+              size="$(gh release view "$tag" --json assets --jq '.assets[] | select(.name == "BBMe.apk") | .size')"
+              test "${size:-0}" -gt 1000000
+              gh release edit "$tag" --draft=false
+              exit 0
+            fi
+            echo "Release upload attempt $attempt failed; retrying."
+            sleep 15
+          done
+          echo 'Could not upload BBMe.apk to the release.' >&2
+          exit 1
