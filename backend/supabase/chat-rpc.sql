@@ -9,6 +9,12 @@ alter table bbme_staging.messages add column if not exists group_id text;
 alter table bbme_staging.messages add column if not exists batch_id text;
 create unique index if not exists group_message_retry_idx on bbme_staging.messages(sender,batch_id,recipient) where batch_id is not null;
 
+-- Tahap 2: story publik + komentar story.
+alter table bbme_staging.stories add column if not exists visibility text not null default 'contacts';
+create table if not exists bbme_staging.story_comments (id bigint primary key, story_id bigint not null references bbme_staging.stories(id) on delete cascade, author text not null, body text not null, created bigint not null);
+create index if not exists story_comments_story_idx on bbme_staging.story_comments(story_id, id);
+alter table bbme_staging.story_comments enable row level security;
+
 create or replace function public.bbme_chat(action text, actor text, args jsonb)
 returns jsonb
 language plpgsql
@@ -26,7 +32,7 @@ declare
 begin
   case action
   when 'capabilities' then
-    return jsonb_build_object('version', 3, 'media', true, 'retract', true, 'groups', true);
+    return jsonb_build_object('version', 4, 'media', true, 'retract', true, 'groups', true, 'publicStories', true, 'comments', true);
   when 'avatar-put' then
     insert into bbme_staging.avatars(pin, media, updated) values (actor, attachment, stamp)
       on conflict(pin) do update set media=excluded.media, updated=excluded.updated;
@@ -40,9 +46,10 @@ begin
     if (select count(*) from bbme_staging.stories where author=actor and created>stamp-86400000) >= 5 then
       raise exception 'Maximum 5 stories per day';
     end if;
-    insert into bbme_staging.stories(id,author,body,mime,media,created)
+    insert into bbme_staging.stories(id,author,body,mime,media,created,visibility)
       values(nextval('bbme_staging.chat_id_seq'), actor, args->>'body',
-        case when attachment<>'' then args->>'mime' else '' end, '', stamp) returning * into story;
+        case when attachment<>'' then args->>'mime' else '' end, '', stamp,
+        case when args->>'visibility'='public' then 'public' else 'contacts' end) returning * into story;
     if attachment<>'' then
       insert into bbme_staging.story_chunks(story_id,part,media)
         select story.id, part, substr(attachment,part*500000+1,500000)
@@ -52,8 +59,8 @@ begin
   when 'story-list', 'story-media' then
     -- Legacy conversation peers come from the authenticated Worker, never the APK.
     select coalesce(jsonb_agg(to_jsonb(q) order by q.created desc), '[]'::jsonb) into result from (
-      select s.id,s.author,s.body,s.mime,s.created from bbme_staging.stories s
-      where s.created>stamp-86400000 and (s.author=actor
+      select s.id,s.author,s.body,s.mime,s.created,s.visibility from bbme_staging.stories s
+      where s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
         or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
         or exists(select 1 from bbme_staging.messages m
           where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))
@@ -66,6 +73,34 @@ begin
         coalesce((select string_agg(c.media,'' order by c.part) from bbme_staging.story_chunks c where c.story_id=s.id),'') end)
         into result from bbme_staging.stories s where s.id=(result->0->>'id')::bigint;
     end if;
+  when 'story-comment-send' then
+    perform pg_advisory_xact_lock(684857431);
+    if not exists(select 1 from bbme_staging.stories s
+      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
+        or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
+        or exists(select 1 from bbme_staging.messages m
+          where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))) then
+      raise exception 'Story not found';
+    end if;
+    if coalesce(trim(args->>'body'),'')='' or length(args->>'body')>500 then
+      raise exception 'Invalid comment';
+    end if;
+    insert into bbme_staging.story_comments(id,story_id,author,body,created)
+      values(nextval('bbme_staging.chat_id_seq'), (args->>'story_id')::bigint, actor, trim(args->>'body'), stamp)
+      returning jsonb_build_object('id', id, 'story_id', story_id, 'author', author, 'body', body, 'created', created) into result;
+  when 'story-comment-list' then
+    if not exists(select 1 from bbme_staging.stories s
+      where s.id=(args->>'story_id')::bigint and s.created>stamp-86400000 and (s.author=actor or s.visibility='public'
+        or s.author in (select jsonb_array_elements_text(coalesce(args->'legacyPeers','[]'::jsonb)))
+        or exists(select 1 from bbme_staging.messages m
+          where (m.sender=actor and m.recipient=s.author) or (m.recipient=actor and m.sender=s.author)))) then
+      raise exception 'Story not found';
+    end if;
+    select coalesce(jsonb_agg(to_jsonb(q) order by q.id), '[]'::jsonb) into result from (
+      select c.id,c.story_id,c.author,c.body,c.created from bbme_staging.story_comments c
+      where c.story_id=(args->>'story_id')::bigint
+      order by c.id limit 200
+    ) q;
   when 'group-send' then
     perform pg_advisory_xact_lock(684857431);
     if exists(select 1 from bbme_staging.messages where sender=actor and batch_id=args->>'batch' and group_id<>args->>'id') then
