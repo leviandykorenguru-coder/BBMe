@@ -1,6 +1,6 @@
 // Experimental BBMe API. HTTPS, not end-to-end encrypted.
 export default { async fetch(req, env) {
-  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.13'});
+  if (new URL(req.url).pathname === '/health' && req.method === 'GET') return Response.json({ok:true,service:'BBMe',version:'1.14'});
   return env.MESSENGER.get(env.MESSENGER.idFromName('v1')).fetch(req);
 }};
 class ApiError extends Error {
@@ -72,6 +72,7 @@ export class Messenger {
     this.sql.exec('CREATE TABLE IF NOT EXISTS group_members(group_id TEXT NOT NULL, pin TEXT NOT NULL, muted INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(group_id,pin))');
     this.sql.exec('CREATE TABLE IF NOT EXISTS now_playing(pin TEXT PRIMARY KEY, title TEXT NOT NULL, expires INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS public_profiles(pin TEXT PRIMARY KEY, public INTEGER NOT NULL DEFAULT 0, last_seen INTEGER NOT NULL DEFAULT 0)');
+    this.sql.exec('CREATE TABLE IF NOT EXISTS public_room(id INTEGER PRIMARY KEY AUTOINCREMENT, pin TEXT NOT NULL, username TEXT NOT NULL, body TEXT NOT NULL, buzz INTEGER NOT NULL DEFAULT 0, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS fcm_devices(pin TEXT PRIMARY KEY, session TEXT NOT NULL, token TEXT UNIQUE NOT NULL, updated INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS migration_challenges(new_pin TEXT PRIMARY KEY, old_pin TEXT NOT NULL, code_hash TEXT NOT NULL, created INTEGER NOT NULL)');
     this.sql.exec('CREATE TABLE IF NOT EXISTS credentials(pin TEXT PRIMARY KEY, username TEXT UNIQUE NOT NULL, salt TEXT NOT NULL, password_hash TEXT NOT NULL, recovery_hash TEXT NOT NULL)');
@@ -249,6 +250,26 @@ export class Messenger {
         const pub = p.public === true ? 1 : 0;
         this.sql.exec('INSERT INTO public_profiles(pin,public,last_seen) VALUES (?,?,?) ON CONFLICT(pin) DO UPDATE SET public=excluded.public,last_seen=excluded.last_seen',me.pin,pub,Date.now());
         return reply({ok:true,public:pub===1});
+      }
+      if(url.pathname==='/public-room'){
+        const active=this.sql.exec('SELECT COUNT(*) AS n FROM public_profiles WHERE last_seen>?',Date.now()-300000).toArray()[0].n;
+        if(req.method==='GET'){
+          const after=Number(url.searchParams.get('after')||0)||0;
+          const rows=after>0?this.sql.exec('SELECT id,username,body,buzz,created FROM public_room WHERE id>? ORDER BY id ASC LIMIT 100',after).toArray():this.sql.exec('SELECT id,username,body,buzz,created FROM public_room ORDER BY id DESC LIMIT 100').toArray().reverse();
+          return reply({messages:rows.map(r=>({id:r.id,username:r.username,body:r.body,buzz:!!r.buzz,created:r.created})),active});
+        }
+        if(req.method==='POST'){
+          const body=typeof p.body==='string'?p.body.trim().slice(0,500):'',buzz=p.buzz===true;
+          if(!buzz&&!body)return reply({error:'Pesan kosong'},400);
+          const now=Date.now();
+          const last=this.sql.exec('SELECT created,buzz FROM public_room WHERE pin=? ORDER BY id DESC LIMIT 1',me.pin).toArray()[0];
+          if(last&&now-last.created<(buzz?8000:1200))return reply({error:'Terlalu cepat, tunggu sebentar'},429);
+          const cred=this.sql.exec('SELECT username FROM credentials WHERE pin=?',me.pin).toArray()[0];
+          const uname=cred?cred.username:(this.sql.exec('SELECT name FROM users WHERE pin=?',me.pin).toArray()[0]?.name||me.pin);
+          this.sql.exec('INSERT INTO public_room(pin,username,body,buzz,created) VALUES (?,?,?,?,?)',me.pin,uname,buzz?'':body,buzz?1:0,now);
+          this.sql.exec('DELETE FROM public_room WHERE id<=(SELECT MAX(id) FROM public_room)-500');
+          return reply({ok:true});
+        }
       }
       if (url.pathname === '/public-users' && req.method === 'GET') {
         const now = Date.now();
