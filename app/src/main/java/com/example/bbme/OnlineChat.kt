@@ -391,7 +391,7 @@ internal fun decodeAvatar(value: String): ImageBitmap? = if(value.isBlank()) nul
 private const val API = "https://bbme-api.bbme-levi.workers.dev"
 internal data class Account(val pin: String, val name: String, val token: String)
 private data class Peer(val pin: String, val name: String, val playing: String = "", val lastSeen: Long = 0, val activeNow: Boolean = false)
-private data class RoomMsg(val id: Long, val username: String, val body: String, val buzz: Boolean, val created: Long)
+private data class RoomMsg(val id: Long, val username: String, val body: String, val buzz: Boolean, val created: Long, val media: String = "")
 private data class StoryItem(val id: Long, val name: String, val body: String, val mime: String, val visibility: String = "contacts")
 private data class StoryComment(val id: Long, val name: String, val body: String)
 private data class CallSpec(val pin: String, val name: String, val mode: String, val id: String = "")
@@ -906,7 +906,7 @@ private fun OnlineRoot() {
             var buzzed = false
             for (i in 0 until arr.length()) {
                 val m = arr.getJSONObject(i)
-                val rm = RoomMsg(m.getLong("id"), m.optString("username", ""), m.optString("body", ""), m.optBoolean("buzz", false), m.optLong("created", 0))
+                val rm = RoomMsg(m.getLong("id"), m.optString("username", ""), m.optString("body", ""), m.optBoolean("buzz", false), m.optLong("created", 0), m.optString("media", ""))
                 if (roomMsgs.none { it.id == rm.id }) roomMsgs.add(rm)
                 if (rm.id > roomLastId) roomLastId = rm.id
                 if (rm.buzz && rm.username != linkedUsername) buzzed = true
@@ -916,9 +916,9 @@ private fun OnlineRoot() {
             roomError = ""
         } catch (e: CancellationException) { throw e } catch (e: Exception) { roomError = e.message ?: "Gagal memuat ruang" }
     }
-    suspend fun sendRoom(token: String, body: String, buzz: Boolean) {
+    suspend fun sendRoom(token: String, body: String, buzz: Boolean, media: String = "") {
         roomBusy = true
-        try { request("/public-room", token, JSONObject().put("body", body).put("buzz", buzz)); loadRoom(token) }
+        try { request("/public-room", token, JSONObject().put("body", body).put("buzz", buzz).put("media", media)); loadRoom(token) }
         catch (e: CancellationException) { throw e } catch (e: Exception) { roomError = e.message ?: "Gagal mengirim" }
         finally { roomBusy = false }
     }
@@ -928,6 +928,14 @@ private fun OnlineRoot() {
         while (true) { delay(3000); loadRoom(me.token) }
     }
     LaunchedEffect(roomMsgs.size) { if (roomMsgs.isNotEmpty()) roomListState.animateScrollToItem(roomMsgs.lastIndex) }
+    val roomPicker = rememberLauncherForActivityResult(ActivityResultContracts.GetContent()) { uri ->
+        val owner = account
+        if (uri != null && owner != null) scope.launch {
+            roomBusy = true; roomError = ""
+            try { val media = withContext(Dispatchers.IO) { profilePhoto(context, uri) }; request("/public-room", owner.token, JSONObject().put("body", "").put("buzz", false).put("media", media)); loadRoom(owner.token) }
+            catch (e: CancellationException) { throw e } catch (e: Exception) { roomError = e.message ?: "Gagal mengirim gambar" } finally { roomBusy = false }
+        }
+    }
     val notificationPermission = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted -> if(granted) BbmeNotify.start(context) }
     LaunchedEffect(me?.token) {
         if(me==null) context.stopService(Intent(context,BbmeNotificationService::class.java))
@@ -1169,8 +1177,10 @@ private fun OnlineRoot() {
                     }
                     2 -> OnlineStories(me.token, Modifier.weight(1f).fillMaxWidth())
                     4 -> Column(Modifier.weight(1f).fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text("HALAMAN PENGGUNA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = ClassicBlue)
-                        Text("\u25cf " + roomActive + " aktif sekarang", color = Color(0xFF237F91), fontSize = 13.sp)
+                        Column(Modifier.fillMaxWidth().background(ClassicBlue, RoundedCornerShape(bottomStart = 18.dp, bottomEnd = 18.dp)).padding(horizontal = 16.dp, vertical = 12.dp)) {
+                            Text("HALAMAN PENGGUNA", style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold, color = Color.White)
+                            Text("\u25cf " + roomActive + " aktif sekarang", color = Color(0xFFD6F5D6), fontSize = 13.sp)
+                        }
                         if (roomError.isNotBlank()) Text(roomError, color = Color(0xFFB3261E), fontSize = 13.sp)
                         LazyColumn(Modifier.weight(1f), state = roomListState) {
                             items(roomMsgs, key = { it.id }) { m ->
@@ -1181,7 +1191,8 @@ private fun OnlineRoot() {
                                 } else {
                                     Column(Modifier.padding(vertical = 3.dp)) {
                                         Text(m.username + ":", color = listOf(Color(0xFF1F6FEB), Color(0xFFB3261E), Color(0xFF1E7A34), Color(0xFF7B1FA2), Color(0xFFB26A00), Color(0xFF00695C))[kotlin.math.abs(m.username.hashCode()) % 6], fontWeight = FontWeight.Bold, fontSize = 15.sp)
-                                        Text(m.body, fontSize = 15.sp)
+                                        if (m.body.isNotBlank()) Text(m.body, fontSize = 15.sp)
+                                        if (m.media.isNotBlank()) { val img = remember(m.id) { decodeAvatar(m.media) }; if (img != null) Image(img, contentDescription = "Gambar ruang publik", modifier = Modifier.fillMaxWidth().heightIn(max = 300.dp).clip(RoundedCornerShape(10.dp)), contentScale = ContentScale.Crop) }
                                         if (m.created > 0) Text(java.text.SimpleDateFormat("HH:mm", java.util.Locale.getDefault()).format(java.util.Date(m.created)), color = Color.Gray, fontSize = 11.sp)
                                     }
                                 }
@@ -1189,10 +1200,11 @@ private fun OnlineRoot() {
                         }
                         Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
                             listOf("\uD83D\uDE05", "\uD83D\uDE00", "\uD83D\uDE09", "\uD83D\uDE1B", "\uD83D\uDE22", "\uD83D\uDE0D", "\uD83D\uDE21", "\uD83D\uDC4D").forEach { e ->
-                                Text(e, fontSize = 22.sp, modifier = Modifier.clickable { roomInput += e }.padding(2.dp))
+                                Text(e, fontSize = 20.sp, modifier = Modifier.background(Color(0xFFE3E3E3), RoundedCornerShape(50)).clickable { roomInput += e }.padding(horizontal = 8.dp, vertical = 3.dp))
                             }
                         }
                         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Button(enabled = !roomBusy, onClick = { roomPicker.launch("image/*") }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF5B7C99))) { Text("\uD83D\uDDBC") }
                             OutlinedTextField(value = roomInput, onValueChange = { roomInput = it }, placeholder = { Text("Ketik pesan...") }, modifier = Modifier.weight(1f), singleLine = true)
                             Button(enabled = !roomBusy && roomInput.isNotBlank(), onClick = { val b = roomInput.trim(); roomInput = ""; scope.launch { sendRoom(me.token, b, false) } }) { Text("Send") }
                             Button(enabled = !roomBusy, onClick = { pingFrom = "BUZZ!"; pingEvent = -System.nanoTime(); scope.launch { sendRoom(me.token, "", true) } }, colors = ButtonDefaults.buttonColors(containerColor = Color(0xFFF57C00))) { Text("PING") }
