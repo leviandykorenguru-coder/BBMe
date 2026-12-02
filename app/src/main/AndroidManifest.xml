@@ -9,7 +9,7 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
-    <application android:label="BBMe" android:icon="@drawable/bbme_logo" android:allowBackup="false" android:usesCleartextTraffic="false" android:profileable="false" android:theme="@android:style/Theme.Material.NoActionBar">
+    <application android:label="BBMe" android:icon="@drawable/bbme_logo" android:allowBackup="false" android:usesCleartextTraffic="false" android:theme="@android:style/Theme.Material.NoActionBar">
         <service android:name=".PlaybackAccess" android:label="BBMe Now Playing"
             android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE" android:exported="false">
             <intent-filter><action android:name="android.service.notification.NotificationListenerService" /></intent-filter>
