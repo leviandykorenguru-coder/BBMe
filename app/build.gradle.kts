@@ -11,8 +11,8 @@ android {
         applicationId = "com.example.bbme.messenger"
         minSdk = 23
         targetSdk = 35
-        versionCode = 31
-        versionName = "1.21"
+        versionCode = 32
+        versionName = "1.22"
         buildConfigField("String", "EXPECTED_SIGNING_CERT_SHA256", "\"\"")
     }
     buildTypes {

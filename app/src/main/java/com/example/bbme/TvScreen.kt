@@ -35,9 +35,8 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 
-// Siaran TV: membuka Pos-El (72 channel) di dalam BBMe.
-// Daftar channel selalu mengikuti versi Pos-El terbaru, tidak disalin ke kode BBMe.
-private const val POSEL_TV_URL = "https://tulus-kn.github.io/Pos-El/"
+// Siaran TV: membuka halaman TV Pos-El (72 channel, tanpa login) di dalam BBMe.
+private const val POSEL_TV_URL = "file:///android_asset/tv.html"
 
 @Composable
 fun TvScreen(modifier: Modifier = Modifier) {
