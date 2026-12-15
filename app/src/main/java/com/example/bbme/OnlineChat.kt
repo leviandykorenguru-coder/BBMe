@@ -301,6 +301,12 @@ private fun NavGlyph(index: Int, tint: Color) {
                 drawCircle(tint,3*u,Offset(12*u,9*u),style=Stroke(1.5f*u))
                 drawLine(tint,Offset(7*u,17*u),Offset(17*u,17*u),1.8f*u)
             }
+            7 -> {
+                drawRoundRect(tint,Offset(2*u,6*u),Size(20*u,14*u),CornerRadius(3*u),style=Stroke(1.8f*u))
+                drawLine(tint,Offset(8*u,2*u),Offset(12*u,6*u),1.8f*u)
+                drawLine(tint,Offset(16*u,2*u),Offset(12*u,6*u),1.8f*u)
+                drawPath(Path().apply { moveTo(10*u,10*u); lineTo(10*u,16*u); lineTo(15*u,13*u); close() },tint)
+            }
         }
     }
 }
@@ -1020,6 +1026,7 @@ private fun OnlineRoot() {
                         TextButton(onClick = { tab = 6 }) { Text("Tentang BBMe  ›") }
                     }
                     6 -> AboutBBMe(connected, Modifier.weight(1f).fillMaxWidth())
+                    7 -> TvScreen(Modifier.weight(1f).fillMaxWidth())
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.clickable { if(avatarPhotos[me.pin]!=null) photoPreview=true else if(!photoBusy) picker.launch("image/*") }) { ClassicAvatar(me.name,100,avatarPhotos[me.pin]) }
                         Row { TextButton(enabled = !photoBusy, onClick = { picker.launch("image/*") }) { Text(if(photoBusy) "Mengunggah..." else "Ganti foto profil") }; if(avatarPhotos[me.pin]!=null) TextButton(enabled=!photoBusy,onClick={ photoBusy=true; scope.launch { try { val j=request("/avatar",me.token,JSONObject().put("media","")); avatarPhotos.remove(me.pin); avatarTimes[me.pin]=j.getLong("updated") } catch(e: CancellationException){throw e} catch(e:Exception){error=e.message ?: "Gagal menghapus foto"} finally {photoBusy=false} } }) { Text("Hapus") } }
@@ -1043,12 +1050,12 @@ private fun OnlineRoot() {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
-                            listOf(2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
+                            listOf(7 to "Siaran TV", 2 to "Story / pembaruan", 4 to "Broadcast", 3 to "Profil dan PIN", 5 to "Pengaturan", 6 to "Tentang BBMe").forEach { (index, title) ->
                                 DropdownMenuItem(text = { Text(title) }, onClick = { tab = index; menuOpen = false; search = ""; error = "" })
                             }
                         }
                     }
-                    listOf(0 to "Chat", 1 to "Kontak", 2 to "Story", 3 to "Profil").forEach { (index, label) ->
+                    listOf(0 to "Chat", 1 to "Kontak", 2 to "Story", 7 to "TV", 3 to "Profil").forEach { (index, label) ->
                         Column(Modifier.weight(1f).clickable { tab = index; search = ""; error = "" }.padding(vertical = 9.dp), horizontalAlignment = Alignment.CenterHorizontally) {
                             Box(Modifier.width(28.dp).height(3.dp).background(if (tab == index) Color(0xFF68D8FF) else Color.Transparent, RoundedCornerShape(2.dp)))
                             Spacer(Modifier.height(4.dp)); NavGlyph(index, if (tab == index) Color(0xFF68D8FF) else Color(0xFFD0DDE9))
