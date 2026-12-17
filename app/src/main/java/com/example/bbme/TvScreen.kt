@@ -43,7 +43,13 @@ import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
 
-private data class TvChannel(val name: String, val url: String, val category: String)
+private data class TvChannel(
+    val name: String,
+    val url: String,
+    val category: String,
+    val referrer: String = "",
+    val userAgent: String = ""
+)
 
 private fun loadChannels(context: Context): List<TvChannel> {
     val html = try {
@@ -51,22 +57,49 @@ private fun loadChannels(context: Context): List<TvChannel> {
     } catch (_: Exception) {
         return emptyList()
     }
-    val regex = Regex("""\{"n":\s*"([^"]+)",\s*"u":\s*"([^"]+)",\s*"c":\s*"([^"]+)"\}""")
+    val regex = Regex(
+        """\{"n":\s*"([^"]+)",\s*"u":\s*"([^"]+)",\s*"c":\s*"([^"]+)"(?:,\s*"r":\s*"([^"]*)")?(?:,\s*"a":\s*"([^"]*)")?\}"""
+    )
     return regex.findAll(html).map { m ->
-        TvChannel(m.groupValues[1], m.groupValues[2], m.groupValues[3])
+        TvChannel(
+            name = m.groupValues[1],
+            url = m.groupValues[2],
+            category = m.groupValues[3],
+            referrer = m.groupValues[4],
+            userAgent = m.groupValues[5]
+        )
     }.toList()
 }
 
+private const val DEFAULT_TV_USER_AGENT =
+    "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 " +
+        "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
+
 private fun buildPlayer(context: Context): ExoPlayer {
     val httpFactory = DefaultHttpDataSource.Factory()
-        .setUserAgent(
-            "Mozilla/5.0 (Linux; Android 14; Mobile) AppleWebKit/537.36 " +
-                "(KHTML, like Gecko) Chrome/124.0.0.0 Mobile Safari/537.36"
-        )
+        .setUserAgent(DEFAULT_TV_USER_AGENT)
         .setAllowCrossProtocolRedirects(true)
     return ExoPlayer.Builder(context)
         .setMediaSourceFactory(DefaultMediaSourceFactory(httpFactory))
         .build()
+}
+
+private fun playChannel(player: ExoPlayer, channel: TvChannel) {
+    val requestHeaders = buildMap {
+        if (channel.referrer.isNotBlank()) {
+            put("Referer", channel.referrer)
+            put("Origin", channel.referrer.trimEnd('/'))
+        }
+    }
+    val httpFactory = DefaultHttpDataSource.Factory()
+        .setUserAgent(channel.userAgent.ifBlank { DEFAULT_TV_USER_AGENT })
+        .setAllowCrossProtocolRedirects(true)
+        .setDefaultRequestProperties(requestHeaders)
+    val mediaSource = DefaultMediaSourceFactory(httpFactory)
+        .createMediaSource(MediaItem.fromUri(channel.url))
+    player.setMediaSource(mediaSource)
+    player.prepare()
+    player.playWhenReady = true
 }
 
 @Composable
@@ -74,7 +107,7 @@ fun TvScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val channels = remember { loadChannels(context) }
     val initial = remember(channels) {
-        channels.firstOrNull { it.name.equals("Trans TV", ignoreCase = true) } ?: channels.firstOrNull()
+        channels.firstOrNull { it.name.equals("Trans TV 2", ignoreCase = true) } ?: channels.firstOrNull()
     }
     var current by remember { mutableStateOf(initial) }
     var status by remember { mutableStateOf<String?>(null) }
@@ -97,9 +130,7 @@ fun TvScreen(modifier: Modifier = Modifier) {
                 }
             })
             initial?.let {
-                setMediaItem(MediaItem.fromUri(it.url))
-                prepare()
-                playWhenReady = true
+                playChannel(this, it)
             }
         }
     }
@@ -114,9 +145,7 @@ fun TvScreen(modifier: Modifier = Modifier) {
     fun play(channel: TvChannel) {
         current = channel
         status = "Memuat " + channel.name + "..."
-        player.setMediaItem(MediaItem.fromUri(channel.url))
-        player.prepare()
-        player.playWhenReady = true
+        playChannel(player, channel)
     }
 
     val categories = remember(channels) {
