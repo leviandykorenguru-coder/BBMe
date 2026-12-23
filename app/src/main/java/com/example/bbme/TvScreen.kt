@@ -1,6 +1,11 @@
 package com.example.bbme
 
+import android.app.Activity
+import android.app.PictureInPictureParams
 import android.content.Context
+import android.content.pm.ActivityInfo
+import android.os.Build
+import android.util.Rational
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +25,7 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
@@ -27,6 +33,7 @@ import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -37,6 +44,11 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.core.view.WindowCompat
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import androidx.media3.common.MediaItem
 import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
@@ -136,7 +148,72 @@ private fun playChannel(player: ExoPlayer, channel: TvChannel) {
 }
 
 @Composable
-fun TvScreen(modifier: Modifier = Modifier) {
+private fun TvPlayerView(player: ExoPlayer, modifier: Modifier = Modifier) {
+    AndroidView(
+        factory = { ctx ->
+            PlayerView(ctx).apply {
+                this.player = player
+                useController = true
+            }
+        },
+        update = { view -> view.player = player },
+        modifier = modifier.background(Color.Black)
+    )
+}
+
+@Composable
+private fun FullscreenTvPlayer(player: ExoPlayer, onExit: () -> Unit) {
+    val activity = LocalContext.current as? Activity
+
+    DisposableEffect(activity) {
+        val previousOrientation =
+            activity?.requestedOrientation ?: ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+        val controller = activity?.window?.let { window ->
+            WindowCompat.getInsetsController(window, window.decorView)
+        }
+        activity?.requestedOrientation = ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+        controller?.systemBarsBehavior =
+            WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
+        controller?.hide(WindowInsetsCompat.Type.systemBars())
+
+        onDispose {
+            controller?.show(WindowInsetsCompat.Type.systemBars())
+            activity?.requestedOrientation = previousOrientation
+        }
+    }
+
+    Dialog(
+        onDismissRequest = onExit,
+        properties = DialogProperties(
+            dismissOnBackPress = true,
+            dismissOnClickOutside = false,
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            TvPlayerView(player, Modifier.fillMaxSize())
+            Box(
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .padding(16.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .background(Color.Black.copy(alpha = 0.68f))
+                    .clickable(onClick = onExit)
+                    .padding(horizontal = 13.dp, vertical = 9.dp)
+            ) {
+                Text("✕ Keluar", color = Color.White, fontSize = 14.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+    }
+}
+
+@Composable
+fun TvScreen(
+    modifier: Modifier = Modifier,
+    compactMode: Boolean = false,
+    onPipModeChanged: (Boolean) -> Unit = {}
+) {
     val context = LocalContext.current
     val channels = remember { loadChannels(context) }
     val initial = remember(channels) {
@@ -148,6 +225,7 @@ fun TvScreen(modifier: Modifier = Modifier) {
     var playbackFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Semua") }
+    var fullscreen by remember { mutableStateOf(false) }
 
     val player = remember {
         buildPlayer(context).apply {
@@ -171,6 +249,43 @@ fun TvScreen(modifier: Modifier = Modifier) {
                 }
             })
             initial?.let { playChannel(this, it) }
+        }
+    }
+
+    val activity = context as? OnlineActivity
+    val pipModeCallback by rememberUpdatedState(onPipModeChanged)
+
+    fun requestPictureInPicture() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O || activity == null || player.mediaItemCount == 0) {
+            player.pause()
+            return
+        }
+        fullscreen = false
+        pipModeCallback(true)
+        activity.window.decorView.post {
+            val params = PictureInPictureParams.Builder()
+                .setAspectRatio(Rational(16, 9))
+                .build()
+            val entered = runCatching { activity.enterPictureInPictureMode(params) }.getOrDefault(false)
+            if (!entered) {
+                pipModeCallback(false)
+                player.pause()
+            }
+        }
+    }
+
+    DisposableEffect(player, activity) {
+        activity?.onTvUserLeave = { requestPictureInPicture() }
+        activity?.onTvPipModeChanged = { inPip -> pipModeCallback(inPip) }
+        activity?.onTvStopped = {
+            player.pause()
+            player.stop()
+        }
+        onDispose {
+            activity?.onTvUserLeave = null
+            activity?.onTvPipModeChanged = null
+            activity?.onTvStopped = null
+            pipModeCallback(false)
         }
     }
 
@@ -213,6 +328,11 @@ fun TvScreen(modifier: Modifier = Modifier) {
         }
     }
 
+    if (compactMode) {
+        TvPlayerView(player, modifier.fillMaxSize())
+        return
+    }
+
     Column(modifier.fillMaxSize().background(Color(0xFF0B0E14))) {
         Text(
             "📺 Siaran TV",
@@ -228,20 +348,47 @@ fun TvScreen(modifier: Modifier = Modifier) {
             modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 8.dp)
         )
 
-        AndroidView(
-            factory = { ctx ->
-                PlayerView(ctx).apply {
-                    this.player = player
-                    useController = true
-                }
-            },
+        Box(
             modifier = Modifier
                 .fillMaxWidth()
                 .padding(horizontal = 12.dp)
                 .aspectRatio(16f / 9f)
                 .clip(RoundedCornerShape(10.dp))
                 .background(Color.Black)
-        )
+        ) {
+            if (!fullscreen) {
+                TvPlayerView(player, Modifier.fillMaxSize())
+            }
+            Row(
+                modifier = Modifier.align(Alignment.TopEnd).padding(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color.Black.copy(alpha = 0.68f))
+                            .clickable { requestPictureInPicture() }
+                            .padding(horizontal = 9.dp, vertical = 7.dp)
+                    ) {
+                        Text("▣ Kecil", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(7.dp))
+                        .background(Color.Black.copy(alpha = 0.68f))
+                        .clickable { fullscreen = true }
+                        .padding(horizontal = 9.dp, vertical = 7.dp)
+                ) {
+                    Text("⛶ Penuh", color = Color.White, fontSize = 11.sp, fontWeight = FontWeight.Bold)
+                }
+            }
+        }
+
+        if (fullscreen) {
+            FullscreenTvPlayer(player) { fullscreen = false }
+        }
 
         Text(
             "▶ " + (current?.name ?: "-"),
@@ -272,6 +419,15 @@ fun TvScreen(modifier: Modifier = Modifier) {
             onValueChange = { query = it },
             placeholder = { Text("Cari channel...") },
             singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(
+                focusedTextColor = Color.White,
+                unfocusedTextColor = Color.White,
+                cursorColor = Color(0xFF68D8FF),
+                focusedBorderColor = Color(0xFF2F81F7),
+                unfocusedBorderColor = Color(0xFF6B7280),
+                focusedPlaceholderColor = Color(0xFF8A94A3),
+                unfocusedPlaceholderColor = Color(0xFF8A94A3)
+            ),
             modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
         )
 

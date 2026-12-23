@@ -17,7 +17,9 @@
         <service android:name=".BbmeFirebaseService" android:exported="false"><intent-filter><action android:name="com.google.firebase.MESSAGING_EVENT" /></intent-filter></service>
         <service android:name=".BbmeNotificationService" android:exported="false" android:foregroundServiceType="dataSync" />
         <activity android:name=".MainActivity" android:exported="false" />
-        <activity android:name=".OnlineActivity" android:exported="true" android:windowSoftInputMode="adjustResize">
+        <activity android:name=".OnlineActivity" android:exported="true" android:windowSoftInputMode="adjustResize"
+            android:supportsPictureInPicture="true" android:resizeableActivity="true"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout|keyboardHidden|uiMode">
             <intent-filter><action android:name="android.intent.action.MAIN"/><category android:name="android.intent.category.LAUNCHER"/></intent-filter>
         </activity>
     </application>

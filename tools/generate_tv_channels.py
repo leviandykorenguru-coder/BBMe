@@ -20,6 +20,7 @@ from urllib.parse import parse_qsl
 
 ATTRIBUTE_RE = re.compile(r'([\w-]+)="([^"]*)"')
 URL_RE = re.compile(r"https?://\S+", re.IGNORECASE)
+EXCLUDED_CHANNELS = {"DONASI"}
 
 
 KNOWN_CHANNELS: tuple[tuple[str, re.Pattern[str]], ...] = (
@@ -264,6 +265,8 @@ def merge_and_number(records: list[dict[str, str]]) -> list[dict[str, object]]:
     seen: set[tuple[str, str]] = set()
 
     for record in records:
+        if normalized_text(record["name"]) in EXCLUDED_CHANNELS:
+            continue
         family, base_name, known = source_family(record)
         url_key = record["url"].strip()
         dedupe_key = (family, url_key or f"missing:{normalized_text(record['name'])}")
@@ -298,6 +301,19 @@ def merge_and_number(records: list[dict[str, str]]) -> list[dict[str, object]]:
     grouped = defaultdict(list)
     for record in compacted:
         grouped[str(record["family"])].append(record)
+
+    # Keep all alternative sources for one channel next to each other. Sources
+    # merged from BBMe's previous list would otherwise appear at the very end,
+    # making labels such as "RCTI 1 dari 4" look incorrect in the UI.
+    grouped_order: list[dict[str, object]] = []
+    emitted_families: set[str] = set()
+    for record in compacted:
+        family = str(record["family"])
+        if family in emitted_families:
+            continue
+        emitted_families.add(family)
+        grouped_order.extend(grouped[family])
+    compacted = grouped_order
 
     output: list[dict[str, object]] = []
     counters: dict[str, int] = defaultdict(int)

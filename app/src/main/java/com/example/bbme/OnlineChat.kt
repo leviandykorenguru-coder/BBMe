@@ -777,8 +777,22 @@ private fun currentTrack(context: Context): String {
 }
 
 class OnlineActivity : ComponentActivity() {
+    internal var onTvUserLeave: (() -> Unit)? = null
+    internal var onTvPipModeChanged: ((Boolean) -> Unit)? = null
+    internal var onTvStopped: (() -> Unit)? = null
+
     override fun onResume() { super.onResume(); BbmeNotify.visible=true; if(getSharedPreferences("online_account",Context.MODE_PRIVATE).contains("token")) { BbmeNotify.start(this); BbmePush.register(this) } }
     override fun onPause() { BbmeNotify.visible=false; super.onPause() }
+    override fun onUserLeaveHint() { super.onUserLeaveHint(); onTvUserLeave?.invoke() }
+    override fun onPictureInPictureModeChanged(isInPictureInPictureMode: Boolean, newConfig: android.content.res.Configuration) {
+        super.onPictureInPictureModeChanged(isInPictureInPictureMode, newConfig)
+        onTvPipModeChanged?.invoke(isInPictureInPictureMode)
+    }
+    override fun onStop() {
+        val inPip = Build.VERSION.SDK_INT >= Build.VERSION_CODES.O && isInPictureInPictureMode
+        if (!inPip) onTvStopped?.invoke()
+        super.onStop()
+    }
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         if (!AppIntegrity.isOfficialBuild(this)) {
@@ -823,6 +837,7 @@ private fun OnlineRoot() {
     var error by remember { mutableStateOf("") }
     var connected by remember { mutableStateOf(false) }
     var tab by remember { mutableIntStateOf(0) }
+    var tvPip by remember { mutableStateOf(false) }
     var search by remember { mutableStateOf("") }
     var showAdd by remember { mutableStateOf(false) }
     var showDelete by remember { mutableStateOf(false) }
@@ -1117,17 +1132,19 @@ private fun OnlineRoot() {
     } }, confirmButton = { TextButton(enabled = !busy && validCredentials() && password == confirmPassword, onClick = { busy = true; error = ""; scope.launch { try { val j = request("/credentials", me.token, JSONObject().put("username", username.trim().lowercase()).put("password", password)); linkedUsername = j.getString("username"); prefs.edit().putString("username", linkedUsername).apply(); recoveryShown = j.getString("recovery"); linkDialog = false; clearSecrets(); syncContacts(me.token) } catch (e: CancellationException) { throw e } catch (e: Exception) { error = e.message ?: "Gagal mengaitkan akun" } finally { busy = false } } }) { Text("Simpan akun") } }, dismissButton = { TextButton(enabled = !busy, onClick = { linkDialog = false; clearSecrets() }) { Text("Batal") } })
     Surface(Modifier.fillMaxSize(), color = ClassicPaper) {
         Column(Modifier.fillMaxSize().systemBarsPadding().imePadding().graphicsLayer { translationX = shakeX.value.dp.toPx(); translationY = shakeY.value.dp.toPx() }) {
-            Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
-                if (active != null || tab == 6) IconButton(onClick = { if (active != null) { active = null; draft = "" } else tab = 5 }, modifier = Modifier.semantics { contentDescription = "Kembali" }) { Text("‹", color = Color.White, fontSize = 34.sp) }
-                if (me != null && tab != 6) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
-                Column(Modifier.weight(1f)) {
-                    Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else if (tab == 6 && me != null) "Tentang BBMe" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-                    if (me == null) Text("Pesan pribadi • PIN", color = Color(0xFFE0F3FF), fontSize = 12.sp) else { Spacer(Modifier.height(5.dp)); ConnectionDot(connected) }
+            if (!tvPip) {
+                Row(Modifier.fillMaxWidth().background(ClassicGradient).padding(horizontal = 14.dp, vertical = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                    if (active != null || tab == 6) IconButton(onClick = { if (active != null) { active = null; draft = "" } else tab = 5 }, modifier = Modifier.semantics { contentDescription = "Kembali" }) { Text("‹", color = Color.White, fontSize = 34.sp) }
+                    if (me != null && tab != 6) { Box(Modifier.clickable { if (active != null) peerCard = true else tab = 3 }) { ClassicAvatar(active?.name ?: me.name, photo = avatarPhotos[active?.pin ?: me.pin]) }; Spacer(Modifier.width(10.dp)) }
+                    Column(Modifier.weight(1f)) {
+                        Text(active?.name ?: if (tab == 3 && me != null) "Profil BBMe" else if (tab == 5 && me != null) "Pengaturan" else if (tab == 6 && me != null) "Tentang BBMe" else me?.name ?: "BBMe", color = Color.White, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
+                        if (me == null) Text("Pesan pribadi • PIN", color = Color(0xFFE0F3FF), fontSize = 12.sp) else { Spacer(Modifier.height(5.dp)); ConnectionDot(connected) }
+                    }
+                    active?.let { p -> IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"audio")) }, modifier = Modifier.semantics { contentDescription = "Panggilan suara" }) { CallGlyph(false) }; IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"video")) }, modifier = Modifier.semantics { contentDescription = "Panggilan video" }) { CallGlyph(true) } }
                 }
-                active?.let { p -> IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"audio")) }, modifier = Modifier.semantics { contentDescription = "Panggilan suara" }) { CallGlyph(false) }; IconButton(onClick = { startCall(CallSpec(p.pin,p.name,"video")) }, modifier = Modifier.semantics { contentDescription = "Panggilan video" }) { CallGlyph(true) } }
             }
-            if(pingFrom.isNotBlank()) Row(Modifier.fillMaxWidth().background(Color(0xFFD32F2F)).padding(14.dp),verticalAlignment=Alignment.CenterVertically) { Text("PING!  •  " + pingFrom, color=Color.White,fontWeight=FontWeight.Bold,fontSize=18.sp) }
-            if (error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
+            if(!tvPip && pingFrom.isNotBlank()) Row(Modifier.fillMaxWidth().background(Color(0xFFD32F2F)).padding(14.dp),verticalAlignment=Alignment.CenterVertically) { Text("PING!  •  " + pingFrom, color=Color.White,fontWeight=FontWeight.Bold,fontSize=18.sp) }
+            if (!tvPip && error.isNotEmpty()) Text(error, color = MaterialTheme.colorScheme.error, modifier = Modifier.padding(12.dp))
             if (me == null) {
                 Column(Modifier.fillMaxWidth().weight(1f).verticalScroll(rememberScrollState()).padding(24.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                     Spacer(Modifier.height(20.dp))
@@ -1246,7 +1263,11 @@ private fun OnlineRoot() {
                         TextButton(onClick = { tab = 6 }) { Text("Tentang BBMe  ›") }
                     }
                     6 -> AboutBBMe(connected, Modifier.weight(1f).fillMaxWidth())
-                    8 -> TvScreen(Modifier.weight(1f).fillMaxWidth())
+                    8 -> TvScreen(
+                        Modifier.weight(1f).fillMaxWidth(),
+                        compactMode = tvPip,
+                        onPipModeChanged = { tvPip = it }
+                    )
                     3 -> Column(Modifier.weight(1f).fillMaxWidth().verticalScroll(rememberScrollState()).padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
                         Box(Modifier.clickable { if(avatarPhotos[me.pin]!=null) photoPreview=true else if(!photoBusy) picker.launch("image/*") }) { ClassicAvatar(me.name,100,avatarPhotos[me.pin]) }
                         Row { TextButton(enabled = !photoBusy, onClick = { picker.launch("image/*") }) { Text(if(photoBusy) "Mengunggah..." else "Ganti foto profil") }; if(avatarPhotos[me.pin]!=null) TextButton(enabled=!photoBusy,onClick={ photoBusy=true; scope.launch { try { val j=request("/avatar",me.token,JSONObject().put("media","")); avatarPhotos.remove(me.pin); avatarTimes[me.pin]=j.getLong("updated") } catch(e: CancellationException){throw e} catch(e:Exception){error=e.message ?: "Gagal menghapus foto"} finally {photoBusy=false} } }) { Text("Hapus") } }
@@ -1292,7 +1313,7 @@ private fun OnlineRoot() {
                         Text("Panggilan eksperimental; ketuk notifikasi panggilan untuk menerima.", color = Color.Gray)
                     }
                 }
-                Row(Modifier.fillMaxWidth().background(ClassicNavy), verticalAlignment = Alignment.CenterVertically) {
+                if (!tvPip) Row(Modifier.fillMaxWidth().background(ClassicNavy), verticalAlignment = Alignment.CenterVertically) {
                     Box(Modifier.weight(1f), contentAlignment = Alignment.Center) {
                         TextButton(onClick = { menuOpen = true }) { Text("☰", color = Color.White, fontSize = 23.sp) }
                         DropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
