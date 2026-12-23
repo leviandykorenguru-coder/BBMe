@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.weight
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -21,12 +22,14 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
@@ -36,39 +39,57 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
+import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import androidx.media3.ui.PlayerView
+import org.json.JSONArray
 
 private data class TvChannel(
     val name: String,
     val url: String,
     val category: String,
+    val sourceGroup: String,
+    val sourceIndex: Int,
+    val sourceTotal: Int,
     val referrer: String = "",
-    val userAgent: String = ""
-)
+    val origin: String = "",
+    val userAgent: String = "",
+    val logo: String = ""
+) {
+    val isAvailable: Boolean get() = url.isNotBlank()
+}
 
-private fun loadChannels(context: Context): List<TvChannel> {
-    val html = try {
-        context.assets.open("tv.html").bufferedReader().use { it.readText() }
-    } catch (_: Exception) {
-        return emptyList()
+private fun loadChannels(context: Context): List<TvChannel> = try {
+    val text = context.assets.open("tv_channels.json").bufferedReader().use { it.readText() }
+    val array = JSONArray(text)
+    buildList(array.length()) {
+        for (index in 0 until array.length()) {
+            val item = array.getJSONObject(index)
+            val name = item.optString("n").trim()
+            if (name.isBlank()) continue
+            add(
+                TvChannel(
+                    name = name,
+                    url = item.optString("u").trim(),
+                    category = item.optString("c", "LAINNYA").trim().ifBlank { "LAINNYA" },
+                    sourceGroup = item.optString("g", name.lowercase()),
+                    sourceIndex = item.optInt("i", 1).coerceAtLeast(1),
+                    sourceTotal = item.optInt("t", 1).coerceAtLeast(1),
+                    referrer = item.optString("r").trim(),
+                    origin = item.optString("o").trim(),
+                    userAgent = item.optString("a").trim(),
+                    logo = item.optString("l").trim()
+                )
+            )
+        }
     }
-    val regex = Regex(
-        """\{"n":\s*"([^"]+)",\s*"u":\s*"([^"]+)",\s*"c":\s*"([^"]+)"(?:,\s*"r":\s*"([^"]*)")?(?:,\s*"a":\s*"([^"]*)")?\}"""
-    )
-    return regex.findAll(html).map { m ->
-        TvChannel(
-            name = m.groupValues[1],
-            url = m.groupValues[2],
-            category = m.groupValues[3],
-            referrer = m.groupValues[4],
-            userAgent = m.groupValues[5]
-        )
-    }.toList()
+} catch (_: Exception) {
+    emptyList()
 }
 
 private const val DEFAULT_TV_USER_AGENT =
@@ -84,19 +105,32 @@ private fun buildPlayer(context: Context): ExoPlayer {
         .build()
 }
 
-private fun playChannel(player: ExoPlayer, channel: TvChannel) {
-    val requestHeaders = buildMap {
-        if (channel.referrer.isNotBlank()) {
-            put("Referer", channel.referrer)
-            put("Origin", channel.referrer.trimEnd('/'))
+private fun mediaItemFor(channel: TvChannel): MediaItem {
+    val normalizedUrl = channel.url.substringBefore('?').lowercase()
+    return MediaItem.Builder()
+        .setUri(channel.url)
+        .setMediaMetadata(MediaMetadata.Builder().setTitle(channel.name).build())
+        .apply {
+            when {
+                ".m3u8" in normalizedUrl -> setMimeType(MimeTypes.APPLICATION_M3U8)
+                ".mpd" in normalizedUrl -> setMimeType(MimeTypes.APPLICATION_MPD)
+            }
         }
+        .build()
+}
+
+private fun playChannel(player: ExoPlayer, channel: TvChannel) {
+    if (!channel.isAvailable) return
+    val requestHeaders = buildMap {
+        if (channel.referrer.isNotBlank()) put("Referer", channel.referrer)
+        if (channel.origin.isNotBlank()) put("Origin", channel.origin)
     }
     val httpFactory = DefaultHttpDataSource.Factory()
         .setUserAgent(channel.userAgent.ifBlank { DEFAULT_TV_USER_AGENT })
         .setAllowCrossProtocolRedirects(true)
         .setDefaultRequestProperties(requestHeaders)
     val mediaSource = DefaultMediaSourceFactory(httpFactory)
-        .createMediaSource(MediaItem.fromUri(channel.url))
+        .createMediaSource(mediaItemFor(channel))
     player.setMediaSource(mediaSource)
     player.prepare()
     player.playWhenReady = true
@@ -107,10 +141,12 @@ fun TvScreen(modifier: Modifier = Modifier) {
     val context = LocalContext.current
     val channels = remember { loadChannels(context) }
     val initial = remember(channels) {
-        channels.firstOrNull { it.name.equals("Trans TV 2", ignoreCase = true) } ?: channels.firstOrNull()
+        channels.firstOrNull { it.name.equals("Trans TV 2", ignoreCase = true) && it.isAvailable }
+            ?: channels.firstOrNull { it.isAvailable }
     }
     var current by remember { mutableStateOf(initial) }
     var status by remember { mutableStateOf<String?>(null) }
+    var playbackFailed by remember { mutableStateOf(false) }
     var query by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Semua") }
 
@@ -118,20 +154,24 @@ fun TvScreen(modifier: Modifier = Modifier) {
         buildPlayer(context).apply {
             addListener(object : Player.Listener {
                 override fun onPlayerError(error: PlaybackException) {
-                    status = "Channel " + (current?.name ?: "") +
-                        " sedang tidak bisa diputar. Pilih channel lain atau coba lagi nanti."
+                    playbackFailed = true
+                    status = "Sumber " + (current?.name ?: "ini") +
+                        " sedang tidak bisa diputar. Coba sumber berikutnya."
                 }
 
                 override fun onPlaybackStateChanged(playbackState: Int) {
-                    if (playbackState == Player.STATE_READY) status = null
-                    if (playbackState == Player.STATE_BUFFERING) {
-                        status = "Memuat " + (current?.name ?: "") + "..."
+                    when (playbackState) {
+                        Player.STATE_READY -> {
+                            playbackFailed = false
+                            status = null
+                        }
+                        Player.STATE_BUFFERING -> if (!playbackFailed) {
+                            status = "Memuat " + (current?.name ?: "channel") + "..."
+                        }
                     }
                 }
             })
-            initial?.let {
-                playChannel(this, it)
-            }
+            initial?.let { playChannel(this, it) }
         }
     }
 
@@ -144,6 +184,13 @@ fun TvScreen(modifier: Modifier = Modifier) {
 
     fun play(channel: TvChannel) {
         current = channel
+        playbackFailed = false
+        if (!channel.isAvailable) {
+            player.stop()
+            player.clearMediaItems()
+            status = "${channel.name} tetap dicantumkan, tetapi belum mempunyai URL langsung yang aktif."
+            return
+        }
         status = "Memuat " + channel.name + "..."
         playChannel(player, channel)
     }
@@ -155,6 +202,17 @@ fun TvScreen(modifier: Modifier = Modifier) {
         (category == "Semua" || it.category == category) &&
             (query.isBlank() || it.name.contains(query, ignoreCase = true))
     }
+    val playableCount = remember(channels) { channels.count { it.isAvailable } }
+    val categoryCount = remember(channels) { channels.map { it.category }.distinct().size }
+    val nextSource = current?.let { selected ->
+        val sources = channels.filter { it.sourceGroup == selected.sourceGroup && it.isAvailable }
+        if (sources.size > 1) {
+            val selectedIndex = sources.indexOf(selected).coerceAtLeast(0)
+            sources[(selectedIndex + 1) % sources.size].takeUnless { it == selected }
+        } else {
+            null
+        }
+    }
 
     Column(modifier.fillMaxSize().background(Color(0xFF0B0E14))) {
         Text(
@@ -162,7 +220,13 @@ fun TvScreen(modifier: Modifier = Modifier) {
             color = Color(0xFFE8ECF3),
             fontSize = 18.sp,
             fontWeight = FontWeight.Bold,
-            modifier = Modifier.padding(start = 12.dp, top = 10.dp, bottom = 8.dp)
+            modifier = Modifier.padding(start = 12.dp, top = 10.dp)
+        )
+        Text(
+            "${channels.size} channel • $playableCount sumber langsung • $categoryCount kategori",
+            color = Color(0xFF9AA7BA),
+            fontSize = 11.sp,
+            modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 8.dp)
         )
 
         AndroidView(
@@ -187,21 +251,29 @@ fun TvScreen(modifier: Modifier = Modifier) {
             fontWeight = FontWeight.SemiBold,
             modifier = Modifier.padding(start = 12.dp, top = 8.dp)
         )
-        Text(
-            status ?: "",
-            color = if (status?.contains("tidak bisa") == true) Color(0xFFFF7B72) else Color(0xFF9AA7BA),
-            fontSize = 12.sp,
-            modifier = Modifier.padding(start = 12.dp, top = 2.dp, bottom = 8.dp)
-        )
+        Row(
+            modifier = Modifier.fillMaxWidth().padding(start = 12.dp, end = 8.dp, bottom = 6.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Text(
+                status.orEmpty(),
+                color = if (playbackFailed || current?.isAvailable == false) Color(0xFFFF7B72) else Color(0xFF9AA7BA),
+                fontSize = 12.sp,
+                modifier = Modifier.weight(1f)
+            )
+            if (playbackFailed && nextSource != null) {
+                TextButton(onClick = { play(nextSource) }) {
+                    Text("Sumber berikut ›", color = Color(0xFF7DB4FF), fontSize = 12.sp)
+                }
+            }
+        }
 
         OutlinedTextField(
             value = query,
             onValueChange = { query = it },
             placeholder = { Text("Cari channel...") },
             singleLine = true,
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 12.dp)
+            modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp)
         )
 
         Row(
@@ -249,7 +321,7 @@ fun TvScreen(modifier: Modifier = Modifier) {
                 verticalArrangement = Arrangement.spacedBy(10.dp),
                 modifier = Modifier.fillMaxSize()
             ) {
-                items(shown) { channel ->
+                items(shown, key = { "${it.sourceGroup}:${it.sourceIndex}:${it.url}" }) { channel ->
                     val selected = channel == current
                     Column(
                         modifier = Modifier
@@ -265,7 +337,11 @@ fun TvScreen(modifier: Modifier = Modifier) {
                     ) {
                         Text(
                             channel.name,
-                            color = if (selected) Color(0xFF7DB4FF) else Color(0xFFE8ECF3),
+                            color = when {
+                                !channel.isAvailable -> Color(0xFF8A94A3)
+                                selected -> Color(0xFF7DB4FF)
+                                else -> Color(0xFFE8ECF3)
+                            },
                             fontSize = 15.sp,
                             fontWeight = FontWeight.SemiBold
                         )
@@ -275,6 +351,21 @@ fun TvScreen(modifier: Modifier = Modifier) {
                             fontSize = 11.sp,
                             modifier = Modifier.padding(top = 4.dp)
                         )
+                        if (!channel.isAvailable) {
+                            Text(
+                                "Belum ada URL langsung",
+                                color = Color(0xFFFFA657),
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        } else if (channel.sourceTotal > 1) {
+                            Text(
+                                "Sumber ${channel.sourceIndex} dari ${channel.sourceTotal}",
+                                color = Color(0xFF7DB4FF),
+                                fontSize = 10.sp,
+                                modifier = Modifier.padding(top = 3.dp)
+                            )
+                        }
                     }
                 }
             }

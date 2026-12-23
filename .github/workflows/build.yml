@@ -2,7 +2,7 @@ name: Build BBMe APK
 on:
   workflow_dispatch:
   push:
-    branches: [main]
+    branches: [main, bbme-v1.31-complete-tv]
 permissions:
   contents: write
 jobs:
